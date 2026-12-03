@@ -29,7 +29,7 @@ cfg.LockMul = 4 -- folga do alvo travado, em multiplos do fov
 cfg.TeamCheck = cfg.TeamCheck ~= false
 cfg.WallCheck = cfg.WallCheck == true -- desligado = gruda atras da parede
 cfg.AutoJump = cfg.AutoJump ~= false
-cfg.JumpDelay = cfg.JumpDelay or 0.8 -- segundos entre um pulo e outro
+cfg.JumpDelay = 0 -- segundos entre um pulo e outro. 0 = normal, sem espera
 cfg.Stretch = cfg.Stretch == true
 cfg.StretchAmt = cfg.StretchAmt or 0.7 -- 1 = normal, menor = mais esticado
 cfg.Esp = cfg.Esp == true
@@ -496,7 +496,7 @@ do
     end, 1, 8, 1, function(v) return "x" .. v end)
     stepRow(pg, "Intervalo do pulo", function() return cfg.JumpDelay end, function(v)
         cfg.JumpDelay = v
-    end, 0.2, 3, 0.2, function(v) return v .. "s" end)
+    end, 0, 3, 0.1, function(v) return v .. "s" end)
     toggleRow(pg, "Tela esticada", "Stretch")
     stepRow(pg, "Esticar", function() return cfg.StretchAmt end, function(v)
         cfg.StretchAmt = v
@@ -597,6 +597,7 @@ refresh = function()
     )
     for _, u in ipairs(updaters) do pcall(u) end
 end
+
 -- ================= doze =================
 -- SpreadRadius no modulo e nas copias vivas da memoria
 local base: number? = nil
@@ -873,4 +874,3 @@ RunService:BindToRenderStep(SPRINT_STEP, Enum.RenderPriority.Character.Value + 1
 end)
 
 refresh()
-
