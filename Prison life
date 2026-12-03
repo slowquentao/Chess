@@ -22,7 +22,7 @@ local cfg = getgenv().MilkAim or {}
 getgenv().MilkAim = cfg
 cfg.Part = cfg.Part or "Head"
 cfg.Fov = cfg.Fov or 5
-cfg.Smooth = 1 -- 1 = trava seca (maximo)
+cfg.Smooth = cfg.Smooth or 1 -- 1 = trava seca (maximo), maior = mais suave
 cfg.LockMul = 4 -- folga do alvo travado, em multiplos do fov
 cfg.TeamCheck = cfg.TeamCheck ~= false
 cfg.WallCheck = cfg.WallCheck == true -- desligado = gruda atras da parede
@@ -452,6 +452,7 @@ do
     toggleRow(pg, "Pular ao grudar", "AutoJump")
     segRow(pg, "Alvo")
     stepRow(pg, "FOV", function() return cfg.Fov end, function(v) cfg.Fov = v end, 1, 10, 1)
+    stepRow(pg, "Suavidade", function() return cfg.Smooth end, function(v) cfg.Smooth = v end, 1, 10, 1)
 end
 
 -- pagina: doze
@@ -713,7 +714,7 @@ local function aimAt(cam: Camera, part: BasePart)
     local dot = math.clamp(from:Dot(to), -1, 1)
     local axis = from:Cross(to)
     if axis.Magnitude < 1e-5 then return end
-    local delta = CFrame.fromAxisAngle(axis.Unit, math.acos(dot))
+    local delta = CFrame.fromAxisAngle(axis.Unit, math.acos(dot) / math.max(1, cfg.Smooth))
     local pos = cam.CFrame.Position
     local rot = cam.CFrame - pos
     cam.CFrame = CFrame.new(pos) * delta * rot
