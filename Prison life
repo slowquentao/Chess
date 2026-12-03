@@ -17,6 +17,8 @@ if getgenv().MilkAimCleanup then pcall(getgenv().MilkAimCleanup) end
 local AIM_X, AIM_Y = 0.5, 0.3333
 local STEP_NAME = "MilkAimStep"
 local SPRINT_STEP = "MilkSprintStep"
+local STRETCH_PRE = "MilkStretchPre"
+local STRETCH_POST = "MilkStretchPost"
 
 local cfg = getgenv().MilkAim or {}
 getgenv().MilkAim = cfg
@@ -27,6 +29,10 @@ cfg.LockMul = 4 -- folga do alvo travado, em multiplos do fov
 cfg.TeamCheck = cfg.TeamCheck ~= false
 cfg.WallCheck = cfg.WallCheck == true -- desligado = gruda atras da parede
 cfg.AutoJump = cfg.AutoJump ~= false
+cfg.JumpDelay = cfg.JumpDelay or 0.8 -- segundos entre um pulo e outro
+cfg.Stretch = cfg.Stretch == true
+cfg.StretchAmt = cfg.StretchAmt or 0.7 -- 1 = normal, menor = mais esticado
+cfg.Esp = cfg.Esp == true
 cfg.Active = false
 cfg.SpreadMul = 4 -- 1 = normal
 cfg.SprintSpeed = 24 -- sprint automatico. ajuste aqui
@@ -38,6 +44,8 @@ local connections = {}
 local locked: BasePart? = nil
 local scan
 local refresh
+local espClear
+local stretchUndo
 local function track(c) table.insert(connections, c) return c end
 
 local function cleanup()
@@ -48,9 +56,13 @@ local function cleanup()
     connections = {}
     pcall(function() RunService:UnbindFromRenderStep(STEP_NAME) end)
     pcall(function() RunService:UnbindFromRenderStep(SPRINT_STEP) end)
+    pcall(function() RunService:UnbindFromRenderStep(STRETCH_PRE) end)
+    pcall(function() RunService:UnbindFromRenderStep(STRETCH_POST) end)
+    if stretchUndo then pcall(stretchUndo) end
     local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
     if hum and hum.WalkSpeed == cfg.SprintSpeed then hum.WalkSpeed = 16 end
     if scan then pcall(scan, 1) end
+    if espClear then pcall(espClear) end
     if cfg.Gui then pcall(function() cfg.Gui:Destroy() end) end
 end
 getgenv().MilkAimCleanup = cleanup
@@ -225,7 +237,7 @@ local content = mk("Frame", {
 corner(content, 12)
 stroke(content, Color3.fromRGB(70, 40, 140), 1)
 
-local TABS = { "Início", "Mira", "Doze", "Misc", "Configurações" }
+local TABS = { "Início", "Mira", "ESP", "Doze", "Misc", "Configurações" }
 local pages, tabBtns = {}, {}
 
 for _, name in ipairs(TABS) do
@@ -455,6 +467,12 @@ do
     stepRow(pg, "Suavidade", function() return cfg.Smooth end, function(v) cfg.Smooth = v end, 1, 10, 1)
 end
 
+-- pagina: esp
+do
+    local pg = pages["ESP"]
+    toggleRow(pg, "ESP", "Esp")
+end
+
 -- pagina: doze
 do
     local pg = pages["Doze"]
@@ -476,6 +494,13 @@ do
     stepRow(pg, "Folga da trava", function() return cfg.LockMul end, function(v)
         cfg.LockMul = v
     end, 1, 8, 1, function(v) return "x" .. v end)
+    stepRow(pg, "Intervalo do pulo", function() return cfg.JumpDelay end, function(v)
+        cfg.JumpDelay = v
+    end, 0.2, 3, 0.2, function(v) return v .. "s" end)
+    toggleRow(pg, "Tela esticada", "Stretch")
+    stepRow(pg, "Esticar", function() return cfg.StretchAmt end, function(v)
+        cfg.StretchAmt = v
+    end, 0.4, 1, 0.05, function(v) return tostring(v) end)
     textRow(pg, 44, function()
         return "Sprint automático sempre ligado. Deitado ou agachado ele não mexe."
     end)
@@ -572,7 +597,6 @@ refresh = function()
     )
     for _, u in ipairs(updaters) do pcall(u) end
 end
-
 -- ================= doze =================
 -- SpreadRadius no modulo e nas copias vivas da memoria
 local base: number? = nil
@@ -625,6 +649,70 @@ task.spawn(function()
         task.wait(1.5)
     end
 end)
+
+-- ================= esp (so box) =================
+local espObjs = {}
+
+local function espRemove(plr)
+    local o = espObjs[plr]
+    if o then
+        pcall(function() o.bb:Destroy() end)
+        espObjs[plr] = nil
+    end
+end
+
+espClear = function()
+    for plr in pairs(espObjs) do espRemove(plr) end
+end
+
+local function espCreate(plr, char, root)
+    local bb = Instance.new("BillboardGui")
+    bb.Name = "MilkEspBox"
+    bb.AlwaysOnTop = true
+    bb.Size = UDim2.fromScale(4, 6) -- em studs
+    bb.Adornee = root
+    bb.Parent = gui.Parent
+
+    local box = mk("Frame", {
+        Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+    }, bb)
+    local st = Instance.new("UIStroke")
+    st.Thickness = 1.5
+    st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    st.Parent = box
+
+    espObjs[plr] = { bb = bb, stroke = st, char = char }
+end
+
+track(RunService.Heartbeat:Connect(function()
+    if not alive then return end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local char = plr.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local show = cfg.Esp and plr ~= lp and hum ~= nil and root ~= nil and hum.Health > 0
+            and (plr.Team == nil or plr.Team ~= lp.Team) -- so inimigos
+        if show then
+            local o = espObjs[plr]
+            if o and o.char ~= char then
+                espRemove(plr)
+                o = nil
+            end
+            if not o then
+                espCreate(plr, char, root)
+                o = espObjs[plr]
+            end
+            o.stroke.Color = plr.TeamColor.Color
+        else
+            espRemove(plr)
+        end
+    end
+    for plr in pairs(espObjs) do
+        if not plr.Parent then espRemove(plr) end
+    end
+end))
 
 -- ================= atalhos do controle =================
 track(UserInputService.InputBegan:Connect(function(input)
@@ -720,6 +808,7 @@ local function aimAt(cam: Camera, part: BasePart)
     cam.CFrame = CFrame.new(pos) * delta * rot
 end
 
+local lastJump = 0
 RunService:BindToRenderStep(STEP_NAME, Enum.RenderPriority.Camera.Value + 1, function()
     if not alive or not cfg.Active then
         locked = nil
@@ -729,14 +818,48 @@ RunService:BindToRenderStep(STEP_NAME, Enum.RenderPriority.Camera.Value + 1, fun
     if not cam then return end
 
     local target = pickTarget(cam)
-    if target and target ~= locked and cfg.AutoJump then
+    if target and target ~= locked and cfg.AutoJump and os.clock() - lastJump >= cfg.JumpDelay then
         local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
         if hum and hum.FloorMaterial ~= Enum.Material.Air then
             hum.Jump = true
+            lastJump = os.clock()
         end
     end
     locked = target
     if target then aimAt(cam, target) end
+end)
+
+-- ================= tela esticada =================
+local stretchApplied = false
+local appliedAmt = 1
+
+local function stretchMatrix(a: number): CFrame
+    return CFrame.new(0, 0, 0, 1, 0, 0, 0, a, 0, 0, 0, 1)
+end
+
+stretchUndo = function()
+    if stretchApplied then
+        local cam = workspace.CurrentCamera
+        if cam then
+            pcall(function() cam.CFrame = cam.CFrame * stretchMatrix(1 / appliedAmt) end)
+        end
+        stretchApplied = false
+    end
+end
+
+-- desfaz antes da camera do jogo atualizar, aplica depois de tudo
+RunService:BindToRenderStep(STRETCH_PRE, Enum.RenderPriority.First.Value, function()
+    stretchUndo()
+end)
+
+RunService:BindToRenderStep(STRETCH_POST, Enum.RenderPriority.Last.Value, function()
+    if not alive or not cfg.Stretch then return end
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    local a = math.clamp(cfg.StretchAmt, 0.3, 1)
+    cam.CFrame = cam.CFrame * stretchMatrix(a)
+    appliedAmt = a
+    stretchApplied = true
 end)
 
 -- ================= sprint automatico =================
@@ -750,3 +873,4 @@ RunService:BindToRenderStep(SPRINT_STEP, Enum.RenderPriority.Character.Value + 1
 end)
 
 refresh()
+
