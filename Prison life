@@ -1,0 +1,751 @@
+local function svc(n)
+    local s = game:GetService(n)
+    return cloneref and cloneref(s) or s
+end
+
+local Players = svc("Players")
+local RunService = svc("RunService")
+local UserInputService = svc("UserInputService")
+local RS = svc("ReplicatedStorage")
+local lp = Players.LocalPlayer
+
+-- limpa execucoes anteriores (inclui o sprint separado)
+if getgenv().MilkSprintCleanup then pcall(getgenv().MilkSprintCleanup) end
+if getgenv().MilkAimCleanup then pcall(getgenv().MilkAimCleanup) end
+
+-- ponto de mira do jogo (proporcao da tela)
+local AIM_X, AIM_Y = 0.5, 0.3333
+local STEP_NAME = "MilkAimStep"
+local SPRINT_STEP = "MilkSprintStep"
+
+local cfg = getgenv().MilkAim or {}
+getgenv().MilkAim = cfg
+cfg.Part = cfg.Part or "Head"
+cfg.Fov = cfg.Fov or 5
+cfg.Smooth = 1 -- 1 = trava seca (maximo)
+cfg.LockMul = 4 -- folga do alvo travado, em multiplos do fov
+cfg.TeamCheck = cfg.TeamCheck ~= false
+cfg.WallCheck = cfg.WallCheck == true -- desligado = gruda atras da parede
+cfg.AutoJump = cfg.AutoJump ~= false
+cfg.Active = false
+cfg.SpreadMul = 4 -- 1 = normal
+cfg.SprintSpeed = 24 -- sprint automatico. ajuste aqui
+cfg.MinSpeed = 16 -- abaixo disso (deitado, agachado) o sprint nao age
+cfg.Status = "procurando doze"
+
+local alive = true
+local connections = {}
+local locked: BasePart? = nil
+local scan
+local refresh
+local function track(c) table.insert(connections, c) return c end
+
+local function cleanup()
+    alive = false
+    for _, c in ipairs(connections) do
+        pcall(function() c:Disconnect() end)
+    end
+    connections = {}
+    pcall(function() RunService:UnbindFromRenderStep(STEP_NAME) end)
+    pcall(function() RunService:UnbindFromRenderStep(SPRINT_STEP) end)
+    local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+    if hum and hum.WalkSpeed == cfg.SprintSpeed then hum.WalkSpeed = 16 end
+    if scan then pcall(scan, 1) end
+    if cfg.Gui then pcall(function() cfg.Gui:Destroy() end) end
+end
+getgenv().MilkAimCleanup = cleanup
+
+local function radius(level: number): number
+    return 15 + (level - 1) * 25 -- 1 = 15px, 10 = 240px
+end
+
+local PARTS = { "Head", "Torso", "Feet" }
+local NAMES = { Head = "Cabeça", Torso = "Torso", Feet = "Pé" }
+
+local function getPart(char: Model, choice: string)
+    if choice == "Head" then
+        return char:FindFirstChild("Head")
+    elseif choice == "Torso" then
+        return char:FindFirstChild("UpperTorso")
+            or char:FindFirstChild("Torso")
+            or char:FindFirstChild("HumanoidRootPart")
+    else
+        return char:FindFirstChild("LeftFoot")
+            or char:FindFirstChild("Left Leg")
+            or char:FindFirstChild("RightFoot")
+            or char:FindFirstChild("Right Leg")
+    end
+end
+
+local function aimPoint(cam: Camera): Vector2
+    local vs = cam.ViewportSize
+    return Vector2.new(vs.X * AIM_X, vs.Y * AIM_Y)
+end
+
+-- ================= interface =================
+local gui = Instance.new("ScreenGui")
+gui.Name = "MilkAim"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.Parent = (gethui and gethui()) or svc("CoreGui")
+cfg.Gui = gui
+
+local circle = Instance.new("Frame")
+circle.AnchorPoint = Vector2.new(0.5, 0.5)
+circle.Position = UDim2.fromScale(AIM_X, AIM_Y)
+circle.BackgroundTransparency = 1
+circle.Active = false
+circle.Parent = gui
+Instance.new("UICorner", circle).CornerRadius = UDim.new(1, 0)
+local circleStroke = Instance.new("UIStroke", circle)
+circleStroke.Color = Color3.new(1, 1, 1)
+circleStroke.Thickness = 1.5
+
+local info = Instance.new("TextLabel")
+info.Size = UDim2.fromOffset(460, 20)
+info.Position = UDim2.new(0, 12, 1, -28)
+info.BackgroundTransparency = 1
+info.TextXAlignment = Enum.TextXAlignment.Left
+info.TextColor3 = Color3.new(1, 1, 1)
+info.TextStrokeTransparency = 0.5
+info.Font = Enum.Font.GothamMedium
+info.TextSize = 13
+info.Parent = gui
+
+local WIN_BG = Color3.fromRGB(14, 12, 28)
+local PANEL = Color3.fromRGB(18, 16, 36)
+local ROW = Color3.fromRGB(27, 24, 52)
+local BTN = Color3.fromRGB(44, 38, 82)
+local OFFC = Color3.fromRGB(58, 52, 92)
+local PURPLE = Color3.fromRGB(124, 58, 237)
+local TEXT = Color3.new(1, 1, 1)
+local MUTED = Color3.fromRGB(165, 155, 195)
+
+local function mk(class: string, props, parent)
+    local o = Instance.new(class)
+    for k, v in pairs(props) do o[k] = v end
+    o.Parent = parent
+    return o
+end
+
+local function corner(o: Instance, r: number)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, r)
+    c.Parent = o
+end
+
+local function stroke(o: Instance, color: Color3, th: number)
+    local s = Instance.new("UIStroke")
+    s.Color = color
+    s.Thickness = th
+    s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    s.Parent = o
+end
+
+local updaters = {}
+
+local window = mk("Frame", {
+    Name = "Window",
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.fromScale(0.5, 0.5),
+    Size = UDim2.fromOffset(560, 330),
+    BackgroundColor3 = WIN_BG,
+    ClipsDescendants = true,
+    Active = true,
+}, gui)
+corner(window, 16)
+stroke(window, PURPLE, 2)
+
+local vpY = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.Y or 720
+local uiScale = mk("UIScale", { Scale = math.clamp(vpY / 720, 0.55, 1.2) }, window)
+
+-- cabecalho
+local header = mk("Frame", {
+    Size = UDim2.new(1, 0, 0, 48),
+    BackgroundTransparency = 1,
+    Active = true,
+}, window)
+
+mk("TextLabel", {
+    Size = UDim2.fromOffset(160, 26),
+    Position = UDim2.fromOffset(16, 4),
+    BackgroundTransparency = 1,
+    RichText = true,
+    Text = 'Milk<font color="#a769ff">Hub</font>',
+    Font = Enum.Font.GothamBold,
+    TextSize = 22,
+    TextColor3 = TEXT,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, header)
+mk("TextLabel", {
+    Size = UDim2.fromOffset(160, 14),
+    Position = UDim2.fromOffset(16, 28),
+    BackgroundTransparency = 1,
+    Text = "Prison Life",
+    Font = Enum.Font.GothamMedium,
+    TextSize = 12,
+    TextColor3 = MUTED,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, header)
+
+local function headerButton(txt: string, xOff: number)
+    local b = mk("TextButton", {
+        Size = UDim2.fromOffset(30, 28),
+        Position = UDim2.new(1, xOff, 0, 10),
+        BackgroundColor3 = BTN,
+        Text = txt,
+        TextColor3 = TEXT,
+        Font = Enum.Font.GothamBold,
+        TextSize = 15,
+    }, header)
+    corner(b, 8)
+    return b
+end
+local miniBtn = headerButton("-", -78)
+local closeBtn = headerButton("X", -42)
+
+-- corpo
+local body = mk("Frame", {
+    Position = UDim2.fromOffset(8, 52),
+    Size = UDim2.new(1, -16, 1, -60),
+    BackgroundTransparency = 1,
+}, window)
+
+local sidebar = mk("Frame", {
+    Size = UDim2.fromOffset(140, 270),
+    BackgroundTransparency = 1,
+}, body)
+mk("UIListLayout", { Padding = UDim.new(0, 6) }, sidebar)
+
+local content = mk("Frame", {
+    Position = UDim2.fromOffset(148, 0),
+    Size = UDim2.new(1, -148, 1, 0),
+    BackgroundColor3 = PANEL,
+}, body)
+corner(content, 12)
+stroke(content, Color3.fromRGB(70, 40, 140), 1)
+
+local TABS = { "Início", "Mira", "Doze", "Misc", "Configurações" }
+local pages, tabBtns = {}, {}
+
+for _, name in ipairs(TABS) do
+    local page = mk("ScrollingFrame", {
+        Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        ScrollBarThickness = 3,
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        CanvasSize = UDim2.new(),
+        Visible = false,
+    }, content)
+    mk("UIListLayout", { Padding = UDim.new(0, 8) }, page)
+    mk("UIPadding", {
+        PaddingTop = UDim.new(0, 10), PaddingLeft = UDim.new(0, 10),
+        PaddingRight = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10),
+    }, page)
+    pages[name] = page
+
+    local tb = mk("TextButton", {
+        Size = UDim2.new(1, 0, 0, 38),
+        BackgroundColor3 = PURPLE,
+        BackgroundTransparency = 1,
+        Text = name,
+        TextColor3 = MUTED,
+        Font = Enum.Font.GothamMedium,
+        TextSize = 14,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        AutoButtonColor = false,
+    }, sidebar)
+    corner(tb, 10)
+    mk("UIPadding", { PaddingLeft = UDim.new(0, 14) }, tb)
+    tabBtns[name] = tb
+end
+
+local function showTab(name: string)
+    for n, p in pairs(pages) do p.Visible = (n == name) end
+    for n, b in pairs(tabBtns) do
+        local on = (n == name)
+        b.BackgroundTransparency = on and 0 or 1
+        b.TextColor3 = on and TEXT or MUTED
+    end
+end
+for _, name in ipairs(TABS) do
+    track(tabBtns[name].Activated:Connect(function() showTab(name) end))
+end
+
+-- componentes
+local function newRow(page: Instance, height: number?)
+    local row = mk("Frame", {
+        Size = UDim2.new(1, -6, 0, height or 36),
+        BackgroundColor3 = ROW,
+    }, page)
+    corner(row, 8)
+    return row
+end
+
+local function rowLabel(row: Instance, txt: string)
+    return mk("TextLabel", {
+        Size = UDim2.new(1, -150, 1, 0),
+        Position = UDim2.fromOffset(12, 0),
+        BackgroundTransparency = 1,
+        Text = txt,
+        TextColor3 = TEXT,
+        Font = Enum.Font.GothamMedium,
+        TextSize = 14,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, row)
+end
+
+local function toggleRow(page: Instance, labelText: string, key: string, onChange)
+    local row = newRow(page)
+    rowLabel(row, labelText)
+    local pill = mk("TextButton", {
+        Size = UDim2.fromOffset(44, 22),
+        Position = UDim2.new(1, -56, 0.5, -11),
+        BackgroundColor3 = OFFC,
+        Text = "",
+        AutoButtonColor = false,
+    }, row)
+    corner(pill, 11)
+    local knob = mk("Frame", {
+        Size = UDim2.fromOffset(18, 18),
+        Position = UDim2.fromOffset(2, 2),
+        BackgroundColor3 = TEXT,
+    }, pill)
+    corner(knob, 9)
+    track(pill.Activated:Connect(function()
+        cfg[key] = not cfg[key]
+        if onChange then onChange() end
+        refresh()
+    end))
+    table.insert(updaters, function()
+        local on = cfg[key] == true
+        pill.BackgroundColor3 = on and PURPLE or OFFC
+        knob.Position = on and UDim2.fromOffset(24, 2) or UDim2.fromOffset(2, 2)
+    end)
+end
+
+local function stepRow(page: Instance, labelText: string, get, set, lo: number, hi: number, stepSize: number, fmt)
+    local row = newRow(page)
+    rowLabel(row, labelText)
+    local function small(txt: string, x: number)
+        local b = mk("TextButton", {
+            Size = UDim2.fromOffset(28, 24),
+            Position = UDim2.new(1, x, 0.5, -12),
+            BackgroundColor3 = BTN,
+            Text = txt,
+            TextColor3 = TEXT,
+            Font = Enum.Font.GothamBold,
+            TextSize = 16,
+        }, row)
+        corner(b, 6)
+        return b
+    end
+    local minus = small("-", -132)
+    local plus = small("+", -40)
+    local val = mk("TextLabel", {
+        Size = UDim2.fromOffset(56, 24),
+        Position = UDim2.new(1, -100, 0.5, -12),
+        BackgroundTransparency = 1,
+        TextColor3 = TEXT,
+        Font = Enum.Font.GothamMedium,
+        TextSize = 14,
+    }, row)
+    local function bump(d: number)
+        local v = math.clamp(math.floor((get() + d) * 100 + 0.5) / 100, lo, hi)
+        set(v)
+        refresh()
+    end
+    track(minus.Activated:Connect(function() bump(-stepSize) end))
+    track(plus.Activated:Connect(function() bump(stepSize) end))
+    table.insert(updaters, function()
+        val.Text = fmt and fmt(get()) or tostring(get())
+    end)
+end
+
+local function segRow(page: Instance, labelText: string)
+    local row = newRow(page)
+    rowLabel(row, labelText)
+    local btns = {}
+    for i, name in ipairs(PARTS) do
+        local b = mk("TextButton", {
+            Size = UDim2.fromOffset(62, 24),
+            Position = UDim2.new(1, -202 + (i - 1) * 66, 0.5, -12),
+            BackgroundColor3 = BTN,
+            Text = NAMES[name],
+            TextColor3 = TEXT,
+            Font = Enum.Font.GothamMedium,
+            TextSize = 12,
+            AutoButtonColor = false,
+        }, row)
+        corner(b, 6)
+        track(b.Activated:Connect(function()
+            cfg.Part = name
+            locked = nil
+            refresh()
+        end))
+        btns[name] = b
+    end
+    table.insert(updaters, function()
+        for name, b in pairs(btns) do
+            b.BackgroundColor3 = (name == cfg.Part) and PURPLE or BTN
+        end
+    end)
+end
+
+local function textRow(page: Instance, height: number, getText)
+    local row = newRow(page, height)
+    local l = mk("TextLabel", {
+        Size = UDim2.new(1, -24, 1, -12),
+        Position = UDim2.fromOffset(12, 6),
+        BackgroundTransparency = 1,
+        TextColor3 = MUTED,
+        Font = Enum.Font.GothamMedium,
+        TextSize = 13,
+        TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Top,
+    }, row)
+    table.insert(updaters, function() l.Text = getText() end)
+    return row
+end
+
+-- pagina: inicio
+do
+    local pg = pages["Início"]
+    local banner = mk("Frame", {
+        Size = UDim2.new(1, -6, 0, 84),
+        BackgroundColor3 = ROW,
+    }, pg)
+    corner(banner, 10)
+    stroke(banner, PURPLE, 1.5)
+    mk("TextLabel", {
+        Size = UDim2.new(1, 0, 0, 46),
+        Position = UDim2.fromOffset(0, 10),
+        BackgroundTransparency = 1,
+        RichText = true,
+        Text = 'Milk<font color="#a769ff">Hub</font>',
+        Font = Enum.Font.GothamBold,
+        TextSize = 34,
+        TextColor3 = TEXT,
+    }, banner)
+    mk("TextLabel", {
+        Size = UDim2.new(1, 0, 0, 20),
+        Position = UDim2.fromOffset(0, 54),
+        BackgroundTransparency = 1,
+        Text = "Prison Life",
+        Font = Enum.Font.GothamMedium,
+        TextSize = 14,
+        TextColor3 = MUTED,
+    }, banner)
+    textRow(pg, 64, function()
+        return "Bem-vindo ao MilkHub!\n" .. cfg.Status .. " | sprint automático " .. cfg.SprintSpeed
+    end)
+end
+
+-- pagina: mira
+do
+    local pg = pages["Mira"]
+    toggleRow(pg, "Mira", "Active", function() locked = nil end)
+    toggleRow(pg, "Check de time", "TeamCheck", function() locked = nil end)
+    toggleRow(pg, "Check de parede", "WallCheck", function() locked = nil end)
+    toggleRow(pg, "Pular ao grudar", "AutoJump")
+    segRow(pg, "Alvo")
+    stepRow(pg, "FOV", function() return cfg.Fov end, function(v) cfg.Fov = v end, 1, 10, 1)
+end
+
+-- pagina: doze
+do
+    local pg = pages["Doze"]
+    stepRow(pg, "Espalhar (x)", function() return cfg.SpreadMul end, function(v)
+        cfg.SpreadMul = v
+        pcall(scan)
+    end, 1, 10, 1)
+    textRow(pg, 56, function()
+        return "Status: " .. cfg.Status .. "\nx1 = espalhamento normal."
+    end)
+end
+
+-- pagina: misc
+do
+    local pg = pages["Misc"]
+    stepRow(pg, "Velocidade do sprint", function() return cfg.SprintSpeed end, function(v)
+        cfg.SprintSpeed = v
+    end, 16, 40, 1)
+    stepRow(pg, "Folga da trava", function() return cfg.LockMul end, function(v)
+        cfg.LockMul = v
+    end, 1, 8, 1, function(v) return "x" .. v end)
+    textRow(pg, 44, function()
+        return "Sprint automático sempre ligado. Deitado ou agachado ele não mexe."
+    end)
+end
+
+-- pagina: configuracoes
+do
+    local pg = pages["Configurações"]
+    textRow(pg, 128, function()
+        return "Controle:\nD-pad cima: liga a mira\nD-pad direita: troca o alvo\nD-pad esquerda e baixo: FOV\nSelect: check de time\nL2: pulo ao grudar"
+    end)
+    local row = newRow(pg, 40)
+    local b = mk("TextButton", {
+        Size = UDim2.new(1, -16, 0, 28),
+        Position = UDim2.fromOffset(8, 6),
+        BackgroundColor3 = PURPLE,
+        Text = "Descarregar script",
+        TextColor3 = TEXT,
+        Font = Enum.Font.GothamBold,
+        TextSize = 13,
+    }, row)
+    corner(b, 8)
+    track(b.Activated:Connect(function() cleanup() end))
+end
+
+showTab("Início")
+
+-- minimizar, fechar e botao flutuante
+local minimized = false
+track(miniBtn.Activated:Connect(function()
+    minimized = not minimized
+    body.Visible = not minimized
+    window.Size = minimized and UDim2.fromOffset(560, 48) or UDim2.fromOffset(560, 330)
+end))
+track(closeBtn.Activated:Connect(function() window.Visible = false end))
+
+local fab = mk("TextButton", {
+    Size = UDim2.fromOffset(44, 44),
+    Position = UDim2.fromOffset(16, 96),
+    BackgroundColor3 = PURPLE,
+    Text = "M",
+    TextColor3 = TEXT,
+    Font = Enum.Font.GothamBold,
+    TextSize = 20,
+}, gui)
+corner(fab, 22)
+stroke(fab, Color3.fromRGB(167, 105, 255), 2)
+track(fab.Activated:Connect(function() window.Visible = not window.Visible end))
+
+-- arrastar pela barra de cima
+do
+    local dragging = false
+    local startInput, startPos
+    track(header.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            startInput = input.Position
+            startPos = window.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then dragging = false end
+            end)
+        end
+    end))
+    track(UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch) then
+            local d = (input.Position - startInput) / uiScale.Scale
+            window.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + d.X,
+                startPos.Y.Scale, startPos.Y.Offset + d.Y
+            )
+        end
+    end))
+end
+
+local function onoff(v: boolean): string
+    return v and "ON" or "OFF"
+end
+
+refresh = function()
+    local r = radius(cfg.Fov)
+    circle.Size = UDim2.fromOffset(r * 2, r * 2)
+    circleStroke.Color = cfg.Active and Color3.fromRGB(80, 220, 120) or Color3.new(1, 1, 1)
+    info.Text = string.format(
+        "mira %s | %s | fov %d | time %s | parede %s | pulo %s | %s",
+        onoff(cfg.Active),
+        NAMES[cfg.Part],
+        cfg.Fov,
+        onoff(cfg.TeamCheck),
+        onoff(cfg.WallCheck),
+        onoff(cfg.AutoJump),
+        cfg.Status
+    )
+    for _, u in ipairs(updaters) do pcall(u) end
+end
+
+-- ================= doze =================
+-- SpreadRadius no modulo e nas copias vivas da memoria
+local base: number? = nil
+
+local function isLive(t): boolean
+    local ok, res = pcall(function()
+        return rawget(t, "Behavior") == "Shotgun"
+            and type(rawget(t, "SpreadRadius")) == "number"
+    end)
+    return ok and res == true
+end
+
+local function getModule()
+    local ok, t = pcall(function()
+        local m = RS.SharedModules.ToolProperties:FindFirstChild("Remington 870")
+        return m and require(m)
+    end)
+    if ok and type(t) == "table" then return t end
+    return nil
+end
+
+scan = function(mul: number?)
+    local m = mul or cfg.SpreadMul
+    local n = 0
+
+    local mod = getModule()
+    if mod and type(mod.SpreadRadius) == "number" then
+        if base == nil then base = mod.SpreadRadius end
+        pcall(function() mod.SpreadRadius = base * m end)
+        n += 1
+    end
+
+    if getgc then
+        for _, obj in ipairs(getgc(true)) do
+            if type(obj) == "table" and isLive(obj) then
+                if base == nil then base = rawget(obj, "SpreadRadius") end
+                pcall(function() rawset(obj, "SpreadRadius", base * m) end)
+                n += 1
+            end
+        end
+    end
+
+    cfg.Status = n > 0 and "doze ok" or "doze nao achada"
+end
+
+task.spawn(function()
+    while alive do
+        pcall(scan)
+        pcall(refresh)
+        task.wait(1.5)
+    end
+end)
+
+-- ================= atalhos do controle =================
+track(UserInputService.InputBegan:Connect(function(input)
+    local k = input.KeyCode
+    if k == Enum.KeyCode.DPadUp then
+        cfg.Active = not cfg.Active
+        locked = nil
+    elseif k == Enum.KeyCode.DPadRight then
+        local idx = table.find(PARTS, cfg.Part) or 1
+        cfg.Part = PARTS[idx % #PARTS + 1]
+        locked = nil
+    elseif k == Enum.KeyCode.DPadLeft then
+        cfg.Fov = math.min(10, cfg.Fov + 1)
+    elseif k == Enum.KeyCode.DPadDown then
+        cfg.Fov = math.max(1, cfg.Fov - 1)
+    elseif k == Enum.KeyCode.ButtonSelect then
+        cfg.TeamCheck = not cfg.TeamCheck
+        locked = nil
+    elseif k == Enum.KeyCode.ButtonL2 then
+        cfg.AutoJump = not cfg.AutoJump
+    end
+    pcall(refresh)
+end))
+
+-- ================= mira =================
+local function validTarget(plr: Player): (Model?, BasePart?)
+    if plr == lp then return nil end
+    if cfg.TeamCheck and plr.Team == lp.Team then return nil end
+    local char = plr.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not hum or hum.Health <= 0 then return nil end
+    local part = getPart(char, cfg.Part)
+    if not part then return nil end
+    return char, part
+end
+
+local function visible(cam: Camera, part: BasePart, char: Model): boolean
+    if not cfg.WallCheck then return true end
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = { lp.Character, char }
+    local origin = cam.CFrame.Position
+    return workspace:Raycast(origin, part.Position - origin, params) == nil
+end
+
+local function screenDist(cam: Camera, part: BasePart): number?
+    local pos, onScreen = cam:WorldToViewportPoint(part.Position)
+    if not onScreen or pos.Z <= 0 then return nil end
+    return (Vector2.new(pos.X, pos.Y) - aimPoint(cam)).Magnitude
+end
+
+local function pickTarget(cam: Camera): BasePart?
+    local r = radius(cfg.Fov)
+
+    -- mantem o alvo travado enquanto estiver dentro da folga
+    if locked and locked.Parent then
+        local plr = Players:GetPlayerFromCharacter(locked:FindFirstAncestorOfClass("Model"))
+        if plr then
+            local char, part = validTarget(plr)
+            if char and part == locked then
+                local d = screenDist(cam, part)
+                if d and d <= r * cfg.LockMul and visible(cam, part, char) then
+                    return part
+                end
+            end
+        end
+    end
+
+    local best, bestD = nil, r
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local char, part = validTarget(plr)
+        if char and part then
+            local d = screenDist(cam, part)
+            if d and d <= bestD and visible(cam, part, char) then
+                best, bestD = part, d
+            end
+        end
+    end
+    return best
+end
+
+local function aimAt(cam: Camera, part: BasePart)
+    local ap = aimPoint(cam)
+    local ray = cam:ViewportPointToRay(ap.X, ap.Y)
+    local from = ray.Direction.Unit
+    local to = (part.Position - cam.CFrame.Position).Unit
+    local dot = math.clamp(from:Dot(to), -1, 1)
+    local axis = from:Cross(to)
+    if axis.Magnitude < 1e-5 then return end
+    local delta = CFrame.fromAxisAngle(axis.Unit, math.acos(dot))
+    local pos = cam.CFrame.Position
+    local rot = cam.CFrame - pos
+    cam.CFrame = CFrame.new(pos) * delta * rot
+end
+
+RunService:BindToRenderStep(STEP_NAME, Enum.RenderPriority.Camera.Value + 1, function()
+    if not alive or not cfg.Active then
+        locked = nil
+        return
+    end
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+
+    local target = pickTarget(cam)
+    if target and target ~= locked and cfg.AutoJump then
+        local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+        if hum and hum.FloorMaterial ~= Enum.Material.Air then
+            hum.Jump = true
+        end
+    end
+    locked = target
+    if target then aimAt(cam, target) end
+end)
+
+-- ================= sprint automatico =================
+RunService:BindToRenderStep(SPRINT_STEP, Enum.RenderPriority.Character.Value + 1, function()
+    if not alive then return end
+    local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+    if not hum or hum.Health <= 0 then return end
+    if hum.MoveDirection.Magnitude > 0 and hum.WalkSpeed >= cfg.MinSpeed then
+        hum.WalkSpeed = cfg.SprintSpeed
+    end
+end)
+
+refresh()
