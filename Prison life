@@ -615,7 +615,7 @@ end
 do
     local pg = pages["Configurações"]
     textRow(pg, 144, function()
-        return "Controle:\nD-pad cima: liga a mira\nD-pad direita: troca o alvo\nD-pad esquerda e baixo: FOV\nSelect: check de time\nL2: pulo ao grudar\nL1: alcance perto/longe"
+        return "Controle:\nD-pad cima: liga a mira\nD-pad direita: troca o alvo\nD-pad esquerda e baixo: FOV\nSelect: check de time\nL2: pulo ao grudar\nB: alcance perto/longe"
     end)
     local row = newRow(pg, 40)
     local b = mk("TextButton", {
@@ -839,7 +839,7 @@ track(UserInputService.InputBegan:Connect(function(input)
         locked = nil
     elseif k == Enum.KeyCode.ButtonL2 then
         cfg.AutoJump = not cfg.AutoJump
-    elseif k == Enum.KeyCode.ButtonL1 then
+    elseif k == Enum.KeyCode.ButtonB then
         cfg.AimRange = (cfg.AimRange == "far") and "near" or "far"
         locked = nil
     end
