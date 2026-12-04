@@ -504,13 +504,10 @@ do
     toggleRow(pg, "Mira", "Active", function() locked = nil end)
     toggleRow(pg, "Modo legit", "Legit", function()
         if cfg.Legit then
-            -- preset: mira suave, curta e sem pulo
+            -- preset: mira suave e curta. nao mexe em alvo, altura nem pulo
             cfg.Smooth = 5
             cfg.Fov = 3
             cfg.WallCheck = true
-            cfg.AutoJump = false
-            cfg.AimUp = 0
-            cfg.Part = "Torso"
             cfg.FireDelay = math.max(cfg.FireDelay, 0.2)
             locked = nil
         end
