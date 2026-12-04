@@ -33,7 +33,7 @@ cfg.JumpDelay = 0 -- segundos entre um pulo e outro. 0 = normal, sem espera
 cfg.Stretch = cfg.Stretch == true
 cfg.AutoFire = cfg.AutoFire == true
 cfg.Legit = cfg.Legit == true
-cfg.AimUp = cfg.AimUp or 2.2 -- studs acima do centro da cabeca (so no alvo Cabeca)
+cfg.AimUp = cfg.AimUp or 8 -- studs acima do centro da cabeca (so no alvo Cabeca)
 cfg.RoleRules = cfg.RoleRules ~= false -- criminoso ignora presos. policia so mira preso armado
 cfg.FireDelay = cfg.FireDelay or 0.1 -- segundos entre tiros (armas de tiro unico)
 cfg.FireHold = cfg.FireHold == true -- forca segurar o gatilho em qualquer arma
@@ -521,7 +521,7 @@ do
     toggleRow(pg, "Tiro por clique do executor", "FireClick")
     segRow(pg, "Alvo")
     stepRow(pg, "FOV", function() return cfg.Fov end, function(v) cfg.Fov = v end, 1, 10, 1)
-    stepRow(pg, "Altura (cabeça)", function() return cfg.AimUp end, function(v) cfg.AimUp = v end, 0, 8, 0.1)
+    stepRow(pg, "Altura (cabeça)", function() return cfg.AimUp end, function(v) cfg.AimUp = v end, 0, 25, 1)
     stepRow(pg, "Suavidade", function() return cfg.Smooth end, function(v) cfg.Smooth = v end, 1, 10, 1)
 end
 
