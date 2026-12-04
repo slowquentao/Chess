@@ -1,4 +1,3 @@
-
 local function svc(n)
     local s = game:GetService(n)
     return cloneref and cloneref(s) or s
@@ -18,6 +17,7 @@ if getgenv().MilkAimCleanup then pcall(getgenv().MilkAimCleanup) end
 local AIM_X, AIM_Y = 0.5, 0.3333
 local STEP_NAME = "MilkAimStep"
 local SPRINT_STEP = "MilkSprintStep"
+local STRETCH_STEP = "MilkStretchStep"
 
 local cfg = getgenv().MilkAim or {}
 getgenv().MilkAim = cfg
@@ -33,6 +33,8 @@ cfg.SpreadMul = 4 -- 1 = normal
 cfg.SprintSpeed = 24 -- sprint automatico. ajuste aqui
 cfg.MinSpeed = 16 -- abaixo disso (deitado, agachado) o sprint nao age
 cfg.AimHeight = 1.2 -- studs acima do alvo. 0 = como era
+cfg.StretchOn = true -- tela esticada
+cfg.Stretch = 0.8 -- 1 = normal. menor = mais esticado
 cfg.Status = "procurando doze"
 
 local alive = true
@@ -50,6 +52,7 @@ local function cleanup()
     connections = {}
     pcall(function() RunService:UnbindFromRenderStep(STEP_NAME) end)
     pcall(function() RunService:UnbindFromRenderStep(SPRINT_STEP) end)
+    pcall(function() RunService:UnbindFromRenderStep(STRETCH_STEP) end)
     local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
     if hum and hum.WalkSpeed == cfg.SprintSpeed then hum.WalkSpeed = 16 end
     if scan then pcall(scan, 1) end
@@ -573,6 +576,7 @@ refresh = function()
     )
     for _, u in ipairs(updaters) do pcall(u) end
 end
+
 -- ================= doze =================
 -- SpreadRadius no modulo e nas copias vivas da memoria
 local base: number? = nil
@@ -748,6 +752,14 @@ RunService:BindToRenderStep(SPRINT_STEP, Enum.RenderPriority.Character.Value + 1
     if hum.MoveDirection.Magnitude > 0 and hum.WalkSpeed >= cfg.MinSpeed then
         hum.WalkSpeed = cfg.SprintSpeed
     end
+end)
+
+-- ================= tela esticada =================
+RunService:BindToRenderStep(STRETCH_STEP, Enum.RenderPriority.Camera.Value + 2, function()
+    if not alive or not cfg.StretchOn then return end
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    cam.CFrame = cam.CFrame * CFrame.new(0, 0, 0, 1, 0, 0, 0, cfg.Stretch, 0, 0, 0, 1)
 end)
 
 refresh()
