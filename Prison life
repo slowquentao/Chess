@@ -32,7 +32,9 @@ cfg.AutoJump = cfg.AutoJump ~= false
 cfg.JumpDelay = 0 -- segundos entre um pulo e outro. 0 = normal, sem espera
 cfg.Stretch = cfg.Stretch == true
 cfg.AutoFire = cfg.AutoFire == true
-cfg.FireDelay = cfg.FireDelay or 0.1 -- segundos entre tiros
+cfg.FireDelay = cfg.FireDelay or 0.1 -- segundos entre tiros (armas de tiro unico)
+cfg.FireHold = cfg.FireHold == true -- forca segurar o gatilho em qualquer arma
+cfg.FireClick = cfg.FireClick == true -- usa o clique do executor em vez de Tool:Activate
 cfg.StretchAmt = cfg.StretchAmt or 0.7 -- 1 = normal, menor = mais esticado
 cfg.Esp = cfg.Esp == true
 cfg.Active = false
@@ -47,6 +49,7 @@ local locked: BasePart? = nil
 local scan
 local refresh
 local espClear
+local stopFire
 local stretchUndo
 local function track(c) table.insert(connections, c) return c end
 
@@ -65,6 +68,7 @@ local function cleanup()
     if hum and hum.WalkSpeed == cfg.SprintSpeed then hum.WalkSpeed = 16 end
     if scan then pcall(scan, 1) end
     if espClear then pcall(espClear) end
+    if stopFire then pcall(stopFire) end
     if cfg.Gui then pcall(function() cfg.Gui:Destroy() end) end
 end
 getgenv().MilkAimCleanup = cleanup
@@ -465,6 +469,8 @@ do
     toggleRow(pg, "Check de parede", "WallCheck", function() locked = nil end)
     toggleRow(pg, "Pular ao grudar", "AutoJump")
     toggleRow(pg, "Atirar ao grudar", "AutoFire")
+    toggleRow(pg, "Segurar tiro (metralhadora)", "FireHold")
+    toggleRow(pg, "Tiro por clique do executor", "FireClick")
     segRow(pg, "Alvo")
     stepRow(pg, "FOV", function() return cfg.Fov end, function(v) cfg.Fov = v end, 1, 10, 1)
     stepRow(pg, "Suavidade", function() return cfg.Smooth end, function(v) cfg.Smooth = v end, 1, 10, 1)
@@ -817,21 +823,61 @@ end
 
 local lastJump = 0
 local lastFire = 0
+local firing = false
+local firingTool: Tool? = nil
+local AUTO_GUNS = { ["AK-47"] = true, ["M4A1"] = true, ["MP5"] = true, ["FAL"] = true }
 
-local function fire()
-    local char = lp.Character
-    local tool = char and char:FindFirstChildOfClass("Tool")
-    if not tool then return end
-    if mouse1click then
-        pcall(mouse1click)
+local function pressFire(tool: Tool)
+    if cfg.FireClick and mouse1press then
+        pcall(mouse1press)
     else
         pcall(function() tool:Activate() end)
+    end
+end
+
+local function releaseFire(tool: Tool?)
+    if cfg.FireClick and mouse1release then
+        pcall(mouse1release)
+    elseif tool then
+        pcall(function() tool:Deactivate() end)
+    end
+end
+
+stopFire = function()
+    if firing then
+        releaseFire(firingTool)
+        firing = false
+        firingTool = nil
+    end
+end
+
+local function doFire()
+    local char = lp.Character
+    local tool = char and char:FindFirstChildOfClass("Tool")
+    if not tool then
+        stopFire()
+        return
+    end
+    if cfg.FireHold or AUTO_GUNS[tool.Name] then
+        -- metralhadora: segura o gatilho enquanto estiver travado
+        if firing and firingTool ~= tool then stopFire() end
+        if not firing then
+            pressFire(tool)
+            firing = true
+            firingTool = tool
+        end
+    elseif os.clock() - lastFire >= cfg.FireDelay then
+        -- tiro unico: um clique por intervalo
+        lastFire = os.clock()
+        pressFire(tool)
+        releaseFire(tool)
     end
 end
 
 RunService:BindToRenderStep(STEP_NAME, Enum.RenderPriority.Camera.Value + 1, function()
     if not alive or not cfg.Active then
         locked = nil
+        stopFire()
         return
     end
     local cam = workspace.CurrentCamera
@@ -848,10 +894,9 @@ RunService:BindToRenderStep(STEP_NAME, Enum.RenderPriority.Camera.Value + 1, fun
     locked = target
     if target then
         aimAt(cam, target)
-        if cfg.AutoFire and os.clock() - lastFire >= cfg.FireDelay then
-            lastFire = os.clock()
-            fire()
-        end
+        if cfg.AutoFire then doFire() else stopFire() end
+    else
+        stopFire()
     end
 end)
 
