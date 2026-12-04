@@ -1,3 +1,4 @@
+
 local function svc(n)
     local s = game:GetService(n)
     return cloneref and cloneref(s) or s
@@ -17,77 +18,28 @@ if getgenv().MilkAimCleanup then pcall(getgenv().MilkAimCleanup) end
 local AIM_X, AIM_Y = 0.5, 0.3333
 local STEP_NAME = "MilkAimStep"
 local SPRINT_STEP = "MilkSprintStep"
-local STRETCH_PRE = "MilkStretchPre"
-local STRETCH_POST = "MilkStretchPost"
 
 local cfg = getgenv().MilkAim or {}
 getgenv().MilkAim = cfg
 cfg.Part = cfg.Part or "Head"
 cfg.Fov = cfg.Fov or 5
-cfg.Smooth = cfg.Smooth or 1 -- 1 = trava seca (maximo), maior = mais suave
+cfg.Smooth = 1 -- 1 = trava seca (maximo)
 cfg.LockMul = 4 -- folga do alvo travado, em multiplos do fov
 cfg.TeamCheck = cfg.TeamCheck ~= false
 cfg.WallCheck = cfg.WallCheck == true -- desligado = gruda atras da parede
 cfg.AutoJump = cfg.AutoJump ~= false
-cfg.JumpDelay = 0 -- segundos entre um pulo e outro. 0 = normal, sem espera
-cfg.Stretch = cfg.Stretch == true
-cfg.AutoFire = cfg.AutoFire == true
-cfg.Legit = cfg.Legit == true
-cfg.AimUp = cfg.AimUp or 0.8 -- studs acima do centro da cabeca (so no alvo Cabeca)
-cfg.RoleRules = cfg.RoleRules ~= false -- criminoso ignora presos. policia so mira preso armado
-cfg.FireDelay = cfg.FireDelay or 0.1 -- segundos entre tiros (armas de tiro unico)
-cfg.FireHold = cfg.FireHold == true -- forca segurar o gatilho em qualquer arma
-cfg.FireClick = cfg.FireClick == true -- usa o clique do executor em vez de Tool:Activate
-cfg.StretchAmt = cfg.StretchAmt or 0.7 -- 1 = normal, menor = mais esticado
-cfg.Esp = cfg.Esp == true
 cfg.Active = false
 cfg.SpreadMul = 4 -- 1 = normal
 cfg.SprintSpeed = 24 -- sprint automatico. ajuste aqui
 cfg.MinSpeed = 16 -- abaixo disso (deitado, agachado) o sprint nao age
+cfg.AimHeight = 1.2 -- studs acima do alvo. 0 = como era
 cfg.Status = "procurando doze"
-
--- ================= salvar configuracao =================
-local HttpService = svc("HttpService")
-local SAVE_FILE = "MilkHub_PrisonLife.json"
-local SAVE_KEYS = {
-    "Part", "Fov", "Smooth", "LockMul", "TeamCheck", "WallCheck", "AutoJump", "JumpDelay",
-    "Legit", "AimUp", "RoleRules", "Esp", "Stretch", "StretchAmt", "AutoFire", "FireDelay", "FireHold", "FireClick",
-    "SpreadMul", "SprintSpeed",
-}
-local lastSaved = ""
-
-if isfile and readfile and isfile(SAVE_FILE) then
-    local ok, data = pcall(function() return HttpService:JSONDecode(readfile(SAVE_FILE)) end)
-    if ok and type(data) == "table" then
-        for _, k in ipairs(SAVE_KEYS) do
-            if data[k] ~= nil and type(data[k]) == type(cfg[k]) then
-                cfg[k] = data[k]
-            end
-        end
-        if cfg.Part ~= "Head" and cfg.Part ~= "Torso" and cfg.Part ~= "Feet" then
-            cfg.Part = "Head"
-        end
-    end
-end
-
-local function saveCfg()
-    if not writefile then return end
-    local t = {}
-    for _, k in ipairs(SAVE_KEYS) do t[k] = cfg[k] end
-    local ok, str = pcall(function() return HttpService:JSONEncode(t) end)
-    if ok and str ~= lastSaved then
-        if pcall(writefile, SAVE_FILE, str) then lastSaved = str end
-    end
-end
 
 local alive = true
 local connections = {}
 local locked: BasePart? = nil
 local scan
 local refresh
-local espClear
-local stopFire
-local stretchUndo
 local function track(c) table.insert(connections, c) return c end
 
 local function cleanup()
@@ -98,14 +50,9 @@ local function cleanup()
     connections = {}
     pcall(function() RunService:UnbindFromRenderStep(STEP_NAME) end)
     pcall(function() RunService:UnbindFromRenderStep(SPRINT_STEP) end)
-    pcall(function() RunService:UnbindFromRenderStep(STRETCH_PRE) end)
-    pcall(function() RunService:UnbindFromRenderStep(STRETCH_POST) end)
-    if stretchUndo then pcall(stretchUndo) end
     local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
     if hum and hum.WalkSpeed == cfg.SprintSpeed then hum.WalkSpeed = 16 end
     if scan then pcall(scan, 1) end
-    if espClear then pcall(espClear) end
-    if stopFire then pcall(stopFire) end
     if cfg.Gui then pcall(function() cfg.Gui:Destroy() end) end
 end
 getgenv().MilkAimCleanup = cleanup
@@ -280,7 +227,7 @@ local content = mk("Frame", {
 corner(content, 12)
 stroke(content, Color3.fromRGB(70, 40, 140), 1)
 
-local TABS = { "Início", "Mira", "ESP", "Doze", "Misc", "Configurações" }
+local TABS = { "Início", "Mira", "Doze", "Misc", "Configurações" }
 local pages, tabBtns = {}, {}
 
 for _, name in ipairs(TABS) do
@@ -502,36 +449,11 @@ end
 do
     local pg = pages["Mira"]
     toggleRow(pg, "Mira", "Active", function() locked = nil end)
-    toggleRow(pg, "Modo legit", "Legit", function()
-        if cfg.Legit then
-            -- preset: mira suave, curta e sem pulo
-            cfg.Smooth = 5
-            cfg.Fov = 3
-            cfg.WallCheck = true
-            cfg.AutoJump = false
-            cfg.AimUp = 0
-            cfg.Part = "Torso"
-            cfg.FireDelay = math.max(cfg.FireDelay, 0.2)
-            locked = nil
-        end
-    end)
     toggleRow(pg, "Check de time", "TeamCheck", function() locked = nil end)
     toggleRow(pg, "Check de parede", "WallCheck", function() locked = nil end)
     toggleRow(pg, "Pular ao grudar", "AutoJump")
-    toggleRow(pg, "Regras de time (preso/policia)", "RoleRules", function() locked = nil end)
-    toggleRow(pg, "Atirar ao grudar", "AutoFire")
-    toggleRow(pg, "Segurar tiro (metralhadora)", "FireHold")
-    toggleRow(pg, "Tiro por clique do executor", "FireClick")
     segRow(pg, "Alvo")
     stepRow(pg, "FOV", function() return cfg.Fov end, function(v) cfg.Fov = v end, 1, 10, 1)
-    stepRow(pg, "Altura (cabeça)", function() return cfg.AimUp end, function(v) cfg.AimUp = v end, 0, 3, 0.1)
-    stepRow(pg, "Suavidade", function() return cfg.Smooth end, function(v) cfg.Smooth = v end, 1, 10, 1)
-end
-
--- pagina: esp
-do
-    local pg = pages["ESP"]
-    toggleRow(pg, "ESP", "Esp")
 end
 
 -- pagina: doze
@@ -555,16 +477,6 @@ do
     stepRow(pg, "Folga da trava", function() return cfg.LockMul end, function(v)
         cfg.LockMul = v
     end, 1, 8, 1, function(v) return "x" .. v end)
-    stepRow(pg, "Intervalo do pulo", function() return cfg.JumpDelay end, function(v)
-        cfg.JumpDelay = v
-    end, 0, 3, 0.1, function(v) return v .. "s" end)
-    stepRow(pg, "Intervalo do tiro", function() return cfg.FireDelay end, function(v)
-        cfg.FireDelay = v
-    end, 0.05, 1, 0.05, function(v) return v .. "s" end)
-    toggleRow(pg, "Tela esticada", "Stretch")
-    stepRow(pg, "Esticar", function() return cfg.StretchAmt end, function(v)
-        cfg.StretchAmt = v
-    end, 0.4, 1, 0.05, function(v) return tostring(v) end)
     textRow(pg, 44, function()
         return "Sprint automático sempre ligado. Deitado ou agachado ele não mexe."
     end)
@@ -660,9 +572,7 @@ refresh = function()
         cfg.Status
     )
     for _, u in ipairs(updaters) do pcall(u) end
-    pcall(saveCfg)
 end
-
 -- ================= doze =================
 -- SpreadRadius no modulo e nas copias vivas da memoria
 local base: number? = nil
@@ -716,70 +626,6 @@ task.spawn(function()
     end
 end)
 
--- ================= esp (so box) =================
-local espObjs = {}
-
-local function espRemove(plr)
-    local o = espObjs[plr]
-    if o then
-        pcall(function() o.bb:Destroy() end)
-        espObjs[plr] = nil
-    end
-end
-
-espClear = function()
-    for plr in pairs(espObjs) do espRemove(plr) end
-end
-
-local function espCreate(plr, char, root)
-    local bb = Instance.new("BillboardGui")
-    bb.Name = "MilkEspBox"
-    bb.AlwaysOnTop = true
-    bb.Size = UDim2.fromScale(4, 6) -- em studs
-    bb.Adornee = root
-    bb.Parent = gui.Parent
-
-    local box = mk("Frame", {
-        Size = UDim2.fromScale(1, 1),
-        BackgroundTransparency = 1,
-        BorderSizePixel = 0,
-    }, bb)
-    local st = Instance.new("UIStroke")
-    st.Thickness = 1.5
-    st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-    st.Parent = box
-
-    espObjs[plr] = { bb = bb, stroke = st, char = char }
-end
-
-track(RunService.Heartbeat:Connect(function()
-    if not alive then return end
-    for _, plr in ipairs(Players:GetPlayers()) do
-        local char = plr.Character
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
-        local root = char and char:FindFirstChild("HumanoidRootPart")
-        local show = cfg.Esp and plr ~= lp and hum ~= nil and root ~= nil and hum.Health > 0
-            and (plr.Team == nil or plr.Team ~= lp.Team) -- so inimigos
-        if show then
-            local o = espObjs[plr]
-            if o and o.char ~= char then
-                espRemove(plr)
-                o = nil
-            end
-            if not o then
-                espCreate(plr, char, root)
-                o = espObjs[plr]
-            end
-            o.stroke.Color = plr.TeamColor.Color
-        else
-            espRemove(plr)
-        end
-    end
-    for plr in pairs(espObjs) do
-        if not plr.Parent then espRemove(plr) end
-    end
-end))
-
 -- ================= atalhos do controle =================
 track(UserInputService.InputBegan:Connect(function(input)
     local k = input.KeyCode
@@ -804,62 +650,15 @@ track(UserInputService.InputBegan:Connect(function(input)
 end))
 
 -- ================= mira =================
-local GUN_NAMES = {
-    ["m9"] = true, ["remington 870"] = true, ["ak-47"] = true, ["m4a1"] = true,
-    ["mp5"] = true, ["fal"] = true, ["revolver"] = true, ["taser"] = true,
-}
-
-local function isGun(name: string): boolean
-    local n = string.lower(name)
-    return GUN_NAMES[n] == true
-        or string.find(n, "gun", 1, true) ~= nil
-        or string.find(n, "pistol", 1, true) ~= nil
-        or string.find(n, "rifle", 1, true) ~= nil
-end
-
--- so enxerga arma na mao (a mochila dos outros nao replica pro seu cliente)
-local function hasWeapon(char: Model): boolean
-    for _, c in ipairs(char:GetChildren()) do
-        if c:IsA("Tool") and isGun(c.Name) then return true end
-    end
-    return false
-end
-
-local function teamName(plr: Player): string
-    return plr.Team and string.lower(plr.Team.Name) or ""
-end
-
 local function validTarget(plr: Player): (Model?, BasePart?)
     if plr == lp then return nil end
     if cfg.TeamCheck and plr.Team == lp.Team then return nil end
     local char = plr.Character
-    if char and cfg.RoleRules then
-        local mine, theirs = teamName(lp), teamName(plr)
-        if mine == "criminals" and theirs == "inmates" then return nil end
-        if mine == "guards" and theirs == "inmates" and not hasWeapon(char) then return nil end
-    end
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not hum or hum.Health <= 0 then return nil end
     local part = getPart(char, cfg.Part)
     if not part then return nil end
     return char, part
-end
-
--- modo legit: tremida leve na mira e tempo de reacao ao achar alvo
-local jitter = Vector3.new()
-local nextJitter = 0
-local reactUntil = 0
-
--- ponto de mira: no alvo Cabeca sobe um pouco acima do centro dela
-local function aimPos(part: BasePart): Vector3
-    local p = part.Position
-    if cfg.Part == "Head" then
-        p += Vector3.new(0, cfg.AimUp, 0)
-    end
-    if cfg.Legit then
-        p += jitter
-    end
-    return p
 end
 
 local function visible(cam: Camera, part: BasePart, char: Model): boolean
@@ -868,11 +667,11 @@ local function visible(cam: Camera, part: BasePart, char: Model): boolean
     params.FilterType = Enum.RaycastFilterType.Exclude
     params.FilterDescendantsInstances = { lp.Character, char }
     local origin = cam.CFrame.Position
-    return workspace:Raycast(origin, aimPos(part) - origin, params) == nil
+    return workspace:Raycast(origin, part.Position - origin, params) == nil
 end
 
 local function screenDist(cam: Camera, part: BasePart): number?
-    local pos, onScreen = cam:WorldToViewportPoint(aimPos(part))
+    local pos, onScreen = cam:WorldToViewportPoint(part.Position + Vector3.new(0, cfg.AimHeight, 0))
     if not onScreen or pos.Z <= 0 then return nil end
     return (Vector2.new(pos.X, pos.Y) - aimPoint(cam)).Magnitude
 end
@@ -911,194 +710,34 @@ local function aimAt(cam: Camera, part: BasePart)
     local ap = aimPoint(cam)
     local ray = cam:ViewportPointToRay(ap.X, ap.Y)
     local from = ray.Direction.Unit
-    local to = (aimPos(part) - cam.CFrame.Position).Unit
+    local target = part.Position + Vector3.new(0, cfg.AimHeight, 0)
+    local to = (target - cam.CFrame.Position).Unit
     local dot = math.clamp(from:Dot(to), -1, 1)
     local axis = from:Cross(to)
     if axis.Magnitude < 1e-5 then return end
-    local delta = CFrame.fromAxisAngle(axis.Unit, math.acos(dot) / math.max(1, cfg.Smooth))
+    local delta = CFrame.fromAxisAngle(axis.Unit, math.acos(dot))
     local pos = cam.CFrame.Position
     local rot = cam.CFrame - pos
     cam.CFrame = CFrame.new(pos) * delta * rot
 end
 
-local lastJump = 0
-local lastFire = 0
-local firing = false
-local firingTool: Tool? = nil
-local AUTO_GUNS = { ["AK-47"] = true, ["M4A1"] = true, ["MP5"] = true, ["FAL"] = true }
-
-local function pressFire(tool: Tool)
-    if cfg.FireClick and mouse1press then
-        pcall(mouse1press)
-    else
-        pcall(function() tool:Activate() end)
-    end
-end
-
-local function releaseFire(tool: Tool?)
-    if cfg.FireClick and mouse1release then
-        pcall(mouse1release)
-    elseif tool then
-        pcall(function() tool:Deactivate() end)
-    end
-end
-
-stopFire = function()
-    if firing then
-        releaseFire(firingTool)
-        firing = false
-        firingTool = nil
-    end
-end
-
-local function doFire()
-    local char = lp.Character
-    local tool = char and char:FindFirstChildOfClass("Tool")
-    if not tool then
-        stopFire()
-        return
-    end
-    if cfg.FireHold or AUTO_GUNS[tool.Name] then
-        -- metralhadora: segura o gatilho enquanto estiver travado
-        if firing and firingTool ~= tool then stopFire() end
-        if not firing then
-            pressFire(tool)
-            firing = true
-            firingTool = tool
-        end
-    elseif os.clock() - lastFire >= cfg.FireDelay then
-        -- tiro unico: um clique por intervalo
-        lastFire = os.clock()
-        pressFire(tool)
-        releaseFire(tool)
-    end
-end
-
--- ================= mira do tiro (mouse falso) =================
--- enquanto ha alvo travado, o jogo "ve" o mouse em cima do alvo.
--- sem isso, o tiro por Tool:Activate sai pro teto (mouse nunca mexeu)
-local spoofPart: BasePart? = nil
-
-if hookmetamethod and getnamecallmethod then
-    pcall(function()
-        local mouse = lp:GetMouse()
-        local function screenOf(kind: string)
-            local cam = workspace.CurrentCamera
-            local part = spoofPart
-            if not cam or not part then return nil end
-            if kind == "view" then
-                return cam:WorldToViewportPoint(aimPos(part))
-            end
-            return cam:WorldToScreenPoint(aimPos(part))
-        end
-
-        local oldIndex
-        oldIndex = hookmetamethod(game, "__index", function(self, key)
-            if alive and spoofPart and self == mouse and not (checkcaller and checkcaller()) then
-                if key == "Hit" then
-                    return CFrame.new(aimPos(spoofPart))
-                elseif key == "Target" then
-                    return spoofPart
-                elseif key == "X" then
-                    local v = screenOf("screen")
-                    if v then return v.X end
-                elseif key == "Y" then
-                    local v = screenOf("screen")
-                    if v then return v.Y end
-                end
-            end
-            return oldIndex(self, key)
-        end)
-
-        local oldNamecall
-        oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-            if alive and spoofPart and getnamecallmethod() == "GetMouseLocation"
-                and not (checkcaller and checkcaller()) then
-                local v = screenOf("view")
-                if v then return Vector2.new(v.X, v.Y) end
-            end
-            return oldNamecall(self, ...)
-        end)
-    end)
-end
-
 RunService:BindToRenderStep(STEP_NAME, Enum.RenderPriority.Camera.Value + 1, function()
     if not alive or not cfg.Active then
         locked = nil
-        spoofPart = nil
-        stopFire()
         return
     end
     local cam = workspace.CurrentCamera
     if not cam then return end
 
     local target = pickTarget(cam)
-
-    if cfg.Legit then
-        local now = os.clock()
-        if now >= nextJitter then
-            jitter = Vector3.new(math.random() - 0.5, math.random() - 0.5, math.random() - 0.5) * 0.8
-            nextJitter = now + 0.15 + math.random() * 0.2
-        end
-        -- tempo de reacao: espera um instante depois de achar o alvo
-        if target and target ~= locked then
-            reactUntil = now + 0.15 + math.random() * 0.2
-        end
-        if target and now < reactUntil then
-            locked = target
-            spoofPart = nil
-            stopFire()
-            return
-        end
-    end
-    if target and cfg.AutoJump and os.clock() - lastJump >= cfg.JumpDelay then -- pula sem parar enquanto travado
+    if target and target ~= locked and cfg.AutoJump then
         local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
         if hum and hum.FloorMaterial ~= Enum.Material.Air then
             hum.Jump = true
-            lastJump = os.clock()
         end
     end
     locked = target
-    spoofPart = target
-    if target then
-        aimAt(cam, target)
-        if cfg.AutoFire then doFire() else stopFire() end
-    else
-        stopFire()
-    end
-end)
-
--- ================= tela esticada =================
-local stretchApplied = false
-local appliedAmt = 1
-
-local function stretchMatrix(a: number): CFrame
-    return CFrame.new(0, 0, 0, 1, 0, 0, 0, a, 0, 0, 0, 1)
-end
-
-stretchUndo = function()
-    if stretchApplied then
-        local cam = workspace.CurrentCamera
-        if cam then
-            pcall(function() cam.CFrame = cam.CFrame * stretchMatrix(1 / appliedAmt) end)
-        end
-        stretchApplied = false
-    end
-end
-
--- desfaz antes da camera do jogo atualizar, aplica depois de tudo
-RunService:BindToRenderStep(STRETCH_PRE, Enum.RenderPriority.First.Value, function()
-    stretchUndo()
-end)
-
-RunService:BindToRenderStep(STRETCH_POST, Enum.RenderPriority.Last.Value, function()
-    if not alive or not cfg.Stretch then return end
-    local cam = workspace.CurrentCamera
-    if not cam then return end
-    local a = math.clamp(cfg.StretchAmt, 0.3, 1)
-    cam.CFrame = cam.CFrame * stretchMatrix(a)
-    appliedAmt = a
-    stretchApplied = true
+    if target then aimAt(cam, target) end
 end)
 
 -- ================= sprint automatico =================
