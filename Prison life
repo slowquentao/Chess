@@ -31,6 +31,8 @@ cfg.WallCheck = cfg.WallCheck == true -- desligado = gruda atras da parede
 cfg.AutoJump = cfg.AutoJump ~= false
 cfg.JumpDelay = 0 -- segundos entre um pulo e outro. 0 = normal, sem espera
 cfg.Stretch = cfg.Stretch == true
+cfg.AutoFire = cfg.AutoFire == true
+cfg.FireDelay = cfg.FireDelay or 0.1 -- segundos entre tiros
 cfg.StretchAmt = cfg.StretchAmt or 0.7 -- 1 = normal, menor = mais esticado
 cfg.Esp = cfg.Esp == true
 cfg.Active = false
@@ -462,6 +464,7 @@ do
     toggleRow(pg, "Check de time", "TeamCheck", function() locked = nil end)
     toggleRow(pg, "Check de parede", "WallCheck", function() locked = nil end)
     toggleRow(pg, "Pular ao grudar", "AutoJump")
+    toggleRow(pg, "Atirar ao grudar", "AutoFire")
     segRow(pg, "Alvo")
     stepRow(pg, "FOV", function() return cfg.Fov end, function(v) cfg.Fov = v end, 1, 10, 1)
     stepRow(pg, "Suavidade", function() return cfg.Smooth end, function(v) cfg.Smooth = v end, 1, 10, 1)
@@ -497,6 +500,9 @@ do
     stepRow(pg, "Intervalo do pulo", function() return cfg.JumpDelay end, function(v)
         cfg.JumpDelay = v
     end, 0, 3, 0.1, function(v) return v .. "s" end)
+    stepRow(pg, "Intervalo do tiro", function() return cfg.FireDelay end, function(v)
+        cfg.FireDelay = v
+    end, 0.05, 1, 0.05, function(v) return v .. "s" end)
     toggleRow(pg, "Tela esticada", "Stretch")
     stepRow(pg, "Esticar", function() return cfg.StretchAmt end, function(v)
         cfg.StretchAmt = v
@@ -810,6 +816,19 @@ local function aimAt(cam: Camera, part: BasePart)
 end
 
 local lastJump = 0
+local lastFire = 0
+
+local function fire()
+    local char = lp.Character
+    local tool = char and char:FindFirstChildOfClass("Tool")
+    if not tool then return end
+    if mouse1click then
+        pcall(mouse1click)
+    else
+        pcall(function() tool:Activate() end)
+    end
+end
+
 RunService:BindToRenderStep(STEP_NAME, Enum.RenderPriority.Camera.Value + 1, function()
     if not alive or not cfg.Active then
         locked = nil
@@ -827,7 +846,13 @@ RunService:BindToRenderStep(STEP_NAME, Enum.RenderPriority.Camera.Value + 1, fun
         end
     end
     locked = target
-    if target then aimAt(cam, target) end
+    if target then
+        aimAt(cam, target)
+        if cfg.AutoFire and os.clock() - lastFire >= cfg.FireDelay then
+            lastFire = os.clock()
+            fire()
+        end
+    end
 end)
 
 -- ================= tela esticada =================
