@@ -43,6 +43,40 @@ cfg.SprintSpeed = 24 -- sprint automatico. ajuste aqui
 cfg.MinSpeed = 16 -- abaixo disso (deitado, agachado) o sprint nao age
 cfg.Status = "procurando doze"
 
+-- ================= salvar configuracao =================
+local HttpService = svc("HttpService")
+local SAVE_FILE = "MilkHub_PrisonLife.json"
+local SAVE_KEYS = {
+    "Part", "Fov", "Smooth", "LockMul", "TeamCheck", "WallCheck", "AutoJump", "JumpDelay",
+    "Esp", "Stretch", "StretchAmt", "AutoFire", "FireDelay", "FireHold", "FireClick",
+    "SpreadMul", "SprintSpeed",
+}
+local lastSaved = ""
+
+if isfile and readfile and isfile(SAVE_FILE) then
+    local ok, data = pcall(function() return HttpService:JSONDecode(readfile(SAVE_FILE)) end)
+    if ok and type(data) == "table" then
+        for _, k in ipairs(SAVE_KEYS) do
+            if data[k] ~= nil and type(data[k]) == type(cfg[k]) then
+                cfg[k] = data[k]
+            end
+        end
+        if cfg.Part ~= "Head" and cfg.Part ~= "Torso" and cfg.Part ~= "Feet" then
+            cfg.Part = "Head"
+        end
+    end
+end
+
+local function saveCfg()
+    if not writefile then return end
+    local t = {}
+    for _, k in ipairs(SAVE_KEYS) do t[k] = cfg[k] end
+    local ok, str = pcall(function() return HttpService:JSONEncode(t) end)
+    if ok and str ~= lastSaved then
+        if pcall(writefile, SAVE_FILE, str) then lastSaved = str end
+    end
+end
+
 local alive = true
 local connections = {}
 local locked: BasePart? = nil
@@ -608,6 +642,7 @@ refresh = function()
         cfg.Status
     )
     for _, u in ipairs(updaters) do pcall(u) end
+    pcall(saveCfg)
 end
 
 -- ================= doze =================
