@@ -32,6 +32,7 @@ cfg.AutoJump = cfg.AutoJump ~= false
 cfg.JumpDelay = 0 -- segundos entre um pulo e outro. 0 = normal, sem espera
 cfg.Stretch = cfg.Stretch == true
 cfg.AutoFire = cfg.AutoFire == true
+cfg.RoleRules = cfg.RoleRules ~= false -- criminoso ignora presos. policia so mira preso armado
 cfg.FireDelay = cfg.FireDelay or 0.1 -- segundos entre tiros (armas de tiro unico)
 cfg.FireHold = cfg.FireHold == true -- forca segurar o gatilho em qualquer arma
 cfg.FireClick = cfg.FireClick == true -- usa o clique do executor em vez de Tool:Activate
@@ -48,7 +49,7 @@ local HttpService = svc("HttpService")
 local SAVE_FILE = "MilkHub_PrisonLife.json"
 local SAVE_KEYS = {
     "Part", "Fov", "Smooth", "LockMul", "TeamCheck", "WallCheck", "AutoJump", "JumpDelay",
-    "Esp", "Stretch", "StretchAmt", "AutoFire", "FireDelay", "FireHold", "FireClick",
+    "RoleRules", "Esp", "Stretch", "StretchAmt", "AutoFire", "FireDelay", "FireHold", "FireClick",
     "SpreadMul", "SprintSpeed",
 }
 local lastSaved = ""
@@ -502,6 +503,7 @@ do
     toggleRow(pg, "Check de time", "TeamCheck", function() locked = nil end)
     toggleRow(pg, "Check de parede", "WallCheck", function() locked = nil end)
     toggleRow(pg, "Pular ao grudar", "AutoJump")
+    toggleRow(pg, "Regras de time (preso/policia)", "RoleRules", function() locked = nil end)
     toggleRow(pg, "Atirar ao grudar", "AutoFire")
     toggleRow(pg, "Segurar tiro (metralhadora)", "FireHold")
     toggleRow(pg, "Tiro por clique do executor", "FireClick")
@@ -786,10 +788,40 @@ track(UserInputService.InputBegan:Connect(function(input)
 end))
 
 -- ================= mira =================
+local GUN_NAMES = {
+    ["m9"] = true, ["remington 870"] = true, ["ak-47"] = true, ["m4a1"] = true,
+    ["mp5"] = true, ["fal"] = true, ["revolver"] = true, ["taser"] = true,
+}
+
+local function isGun(name: string): boolean
+    local n = string.lower(name)
+    return GUN_NAMES[n] == true
+        or string.find(n, "gun", 1, true) ~= nil
+        or string.find(n, "pistol", 1, true) ~= nil
+        or string.find(n, "rifle", 1, true) ~= nil
+end
+
+-- so enxerga arma na mao (a mochila dos outros nao replica pro seu cliente)
+local function hasWeapon(char: Model): boolean
+    for _, c in ipairs(char:GetChildren()) do
+        if c:IsA("Tool") and isGun(c.Name) then return true end
+    end
+    return false
+end
+
+local function teamName(plr: Player): string
+    return plr.Team and string.lower(plr.Team.Name) or ""
+end
+
 local function validTarget(plr: Player): (Model?, BasePart?)
     if plr == lp then return nil end
     if cfg.TeamCheck and plr.Team == lp.Team then return nil end
     local char = plr.Character
+    if char and cfg.RoleRules then
+        local mine, theirs = teamName(lp), teamName(plr)
+        if mine == "criminals" and theirs == "inmates" then return nil end
+        if mine == "guards" and theirs == "inmates" and not hasWeapon(char) then return nil end
+    end
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not hum or hum.Health <= 0 then return nil end
     local part = getPart(char, cfg.Part)
