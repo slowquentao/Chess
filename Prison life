@@ -32,6 +32,8 @@ cfg.AutoJump = cfg.AutoJump ~= false
 cfg.JumpDelay = 0 -- segundos entre um pulo e outro. 0 = normal, sem espera
 cfg.Stretch = cfg.Stretch == true
 cfg.AutoFire = cfg.AutoFire == true
+cfg.Legit = cfg.Legit == true
+cfg.AimUp = cfg.AimUp or 0.8 -- studs acima do centro da cabeca (so no alvo Cabeca)
 cfg.RoleRules = cfg.RoleRules ~= false -- criminoso ignora presos. policia so mira preso armado
 cfg.FireDelay = cfg.FireDelay or 0.1 -- segundos entre tiros (armas de tiro unico)
 cfg.FireHold = cfg.FireHold == true -- forca segurar o gatilho em qualquer arma
@@ -49,7 +51,7 @@ local HttpService = svc("HttpService")
 local SAVE_FILE = "MilkHub_PrisonLife.json"
 local SAVE_KEYS = {
     "Part", "Fov", "Smooth", "LockMul", "TeamCheck", "WallCheck", "AutoJump", "JumpDelay",
-    "RoleRules", "Esp", "Stretch", "StretchAmt", "AutoFire", "FireDelay", "FireHold", "FireClick",
+    "Legit", "AimUp", "RoleRules", "Esp", "Stretch", "StretchAmt", "AutoFire", "FireDelay", "FireHold", "FireClick",
     "SpreadMul", "SprintSpeed",
 }
 local lastSaved = ""
@@ -500,6 +502,19 @@ end
 do
     local pg = pages["Mira"]
     toggleRow(pg, "Mira", "Active", function() locked = nil end)
+    toggleRow(pg, "Modo legit", "Legit", function()
+        if cfg.Legit then
+            -- preset: mira suave, curta e sem pulo
+            cfg.Smooth = 5
+            cfg.Fov = 3
+            cfg.WallCheck = true
+            cfg.AutoJump = false
+            cfg.AimUp = 0
+            cfg.Part = "Torso"
+            cfg.FireDelay = math.max(cfg.FireDelay, 0.2)
+            locked = nil
+        end
+    end)
     toggleRow(pg, "Check de time", "TeamCheck", function() locked = nil end)
     toggleRow(pg, "Check de parede", "WallCheck", function() locked = nil end)
     toggleRow(pg, "Pular ao grudar", "AutoJump")
@@ -509,6 +524,7 @@ do
     toggleRow(pg, "Tiro por clique do executor", "FireClick")
     segRow(pg, "Alvo")
     stepRow(pg, "FOV", function() return cfg.Fov end, function(v) cfg.Fov = v end, 1, 10, 1)
+    stepRow(pg, "Altura (cabeça)", function() return cfg.AimUp end, function(v) cfg.AimUp = v end, 0, 3, 0.1)
     stepRow(pg, "Suavidade", function() return cfg.Smooth end, function(v) cfg.Smooth = v end, 1, 10, 1)
 end
 
@@ -829,17 +845,34 @@ local function validTarget(plr: Player): (Model?, BasePart?)
     return char, part
 end
 
+-- modo legit: tremida leve na mira e tempo de reacao ao achar alvo
+local jitter = Vector3.new()
+local nextJitter = 0
+local reactUntil = 0
+
+-- ponto de mira: no alvo Cabeca sobe um pouco acima do centro dela
+local function aimPos(part: BasePart): Vector3
+    local p = part.Position
+    if cfg.Part == "Head" then
+        p += Vector3.new(0, cfg.AimUp, 0)
+    end
+    if cfg.Legit then
+        p += jitter
+    end
+    return p
+end
+
 local function visible(cam: Camera, part: BasePart, char: Model): boolean
     if not cfg.WallCheck then return true end
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
     params.FilterDescendantsInstances = { lp.Character, char }
     local origin = cam.CFrame.Position
-    return workspace:Raycast(origin, part.Position - origin, params) == nil
+    return workspace:Raycast(origin, aimPos(part) - origin, params) == nil
 end
 
 local function screenDist(cam: Camera, part: BasePart): number?
-    local pos, onScreen = cam:WorldToViewportPoint(part.Position)
+    local pos, onScreen = cam:WorldToViewportPoint(aimPos(part))
     if not onScreen or pos.Z <= 0 then return nil end
     return (Vector2.new(pos.X, pos.Y) - aimPoint(cam)).Magnitude
 end
@@ -878,7 +911,7 @@ local function aimAt(cam: Camera, part: BasePart)
     local ap = aimPoint(cam)
     local ray = cam:ViewportPointToRay(ap.X, ap.Y)
     local from = ray.Direction.Unit
-    local to = (part.Position - cam.CFrame.Position).Unit
+    local to = (aimPos(part) - cam.CFrame.Position).Unit
     local dot = math.clamp(from:Dot(to), -1, 1)
     local axis = from:Cross(to)
     if axis.Magnitude < 1e-5 then return end
@@ -954,16 +987,16 @@ if hookmetamethod and getnamecallmethod then
             local part = spoofPart
             if not cam or not part then return nil end
             if kind == "view" then
-                return cam:WorldToViewportPoint(part.Position)
+                return cam:WorldToViewportPoint(aimPos(part))
             end
-            return cam:WorldToScreenPoint(part.Position)
+            return cam:WorldToScreenPoint(aimPos(part))
         end
 
         local oldIndex
         oldIndex = hookmetamethod(game, "__index", function(self, key)
             if alive and spoofPart and self == mouse and not (checkcaller and checkcaller()) then
                 if key == "Hit" then
-                    return CFrame.new(spoofPart.Position)
+                    return CFrame.new(aimPos(spoofPart))
                 elseif key == "Target" then
                     return spoofPart
                 elseif key == "X" then
@@ -1000,7 +1033,25 @@ RunService:BindToRenderStep(STEP_NAME, Enum.RenderPriority.Camera.Value + 1, fun
     if not cam then return end
 
     local target = pickTarget(cam)
-    if target and target ~= locked and cfg.AutoJump and os.clock() - lastJump >= cfg.JumpDelay then
+
+    if cfg.Legit then
+        local now = os.clock()
+        if now >= nextJitter then
+            jitter = Vector3.new(math.random() - 0.5, math.random() - 0.5, math.random() - 0.5) * 0.8
+            nextJitter = now + 0.15 + math.random() * 0.2
+        end
+        -- tempo de reacao: espera um instante depois de achar o alvo
+        if target and target ~= locked then
+            reactUntil = now + 0.15 + math.random() * 0.2
+        end
+        if target and now < reactUntil then
+            locked = target
+            spoofPart = nil
+            stopFire()
+            return
+        end
+    end
+    if target and cfg.AutoJump and os.clock() - lastJump >= cfg.JumpDelay then -- pula sem parar enquanto travado
         local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
         if hum and hum.FloorMaterial ~= Enum.Material.Air then
             hum.Jump = true
