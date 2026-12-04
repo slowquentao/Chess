@@ -909,9 +909,58 @@ local function doFire()
     end
 end
 
+-- ================= mira do tiro (mouse falso) =================
+-- enquanto ha alvo travado, o jogo "ve" o mouse em cima do alvo.
+-- sem isso, o tiro por Tool:Activate sai pro teto (mouse nunca mexeu)
+local spoofPart: BasePart? = nil
+
+if hookmetamethod and getnamecallmethod then
+    pcall(function()
+        local mouse = lp:GetMouse()
+        local function screenOf(kind: string)
+            local cam = workspace.CurrentCamera
+            local part = spoofPart
+            if not cam or not part then return nil end
+            if kind == "view" then
+                return cam:WorldToViewportPoint(part.Position)
+            end
+            return cam:WorldToScreenPoint(part.Position)
+        end
+
+        local oldIndex
+        oldIndex = hookmetamethod(game, "__index", function(self, key)
+            if alive and spoofPart and self == mouse and not (checkcaller and checkcaller()) then
+                if key == "Hit" then
+                    return CFrame.new(spoofPart.Position)
+                elseif key == "Target" then
+                    return spoofPart
+                elseif key == "X" then
+                    local v = screenOf("screen")
+                    if v then return v.X end
+                elseif key == "Y" then
+                    local v = screenOf("screen")
+                    if v then return v.Y end
+                end
+            end
+            return oldIndex(self, key)
+        end)
+
+        local oldNamecall
+        oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+            if alive and spoofPart and getnamecallmethod() == "GetMouseLocation"
+                and not (checkcaller and checkcaller()) then
+                local v = screenOf("view")
+                if v then return Vector2.new(v.X, v.Y) end
+            end
+            return oldNamecall(self, ...)
+        end)
+    end)
+end
+
 RunService:BindToRenderStep(STEP_NAME, Enum.RenderPriority.Camera.Value + 1, function()
     if not alive or not cfg.Active then
         locked = nil
+        spoofPart = nil
         stopFire()
         return
     end
@@ -927,6 +976,7 @@ RunService:BindToRenderStep(STEP_NAME, Enum.RenderPriority.Camera.Value + 1, fun
         end
     end
     locked = target
+    spoofPart = target
     if target then
         aimAt(cam, target)
         if cfg.AutoFire then doFire() else stopFire() end
