@@ -43,6 +43,8 @@ cfg.StretchFix = cfg.StretchFix or 3 -- correcao da mira na tela esticada. maior
 cfg.Esp = cfg.Esp == true
 cfg.FpsBoost = cfg.FpsBoost ~= false -- otimizador de fps (graficos no minimo)
 cfg.FpsCounter = cfg.FpsCounter ~= false -- contador de fps no canto superior direito
+cfg.AutoKey = cfg.AutoKey ~= false -- preso/criminoso pega o cartao ao passar perto
+cfg.KeyRange = cfg.KeyRange or 15 -- distancia (studs) pra pegar o cartao
 cfg.Active = false
 cfg.SpreadMul = 4 -- 1 = normal
 cfg.SprintSpeed = 24 -- sprint automatico. ajuste aqui
@@ -54,7 +56,7 @@ local HttpService = svc("HttpService")
 local SAVE_FILE = "MilkHub_PrisonLife.json"
 local SAVE_KEYS = {
     "Part", "Fov", "Smooth", "LockMul", "TeamCheck", "WallCheck", "AutoJump", "JumpDelay",
-    "Legit", "Silent", "HitChance", "RoleRules", "FpsBoost", "FpsCounter", "Esp", "Stretch", "StretchAmt", "StretchFix", "AutoFire", "FireDelay", "FireHold",
+    "Legit", "Silent", "HitChance", "RoleRules", "FpsBoost", "FpsCounter", "AutoKey", "KeyRange", "Esp", "Stretch", "StretchAmt", "StretchFix", "AutoFire", "FireDelay", "FireHold",
     "SpreadMul", "SprintSpeed",
 }
 local lastSaved = ""
@@ -573,6 +575,8 @@ do
         if cfg.FpsBoost and applyBoost then task.spawn(applyBoost) end
     end)
     toggleRow(pg, "Contador de FPS", "FpsCounter")
+    toggleRow(pg, "Pegar cartão perto", "AutoKey")
+    stepRow(pg, "Distância do cartão", function() return cfg.KeyRange end, function(v) cfg.KeyRange = v end, 5, 40, 1)
     textRow(pg, 44, function()
         return "Sprint automático sempre ligado. Deitado ou agachado ele não mexe."
     end)
@@ -994,6 +998,92 @@ task.spawn(function()
             pcall(scanAngry)
         end
         task.wait(1)
+    end
+end)
+
+-- ================= pegar cartao (preso e criminoso) =================
+local keyList = {}
+
+local function isKeyName(n: string): boolean
+    local l = string.lower(n)
+    return string.find(l, "key", 1, true) ~= nil and string.find(l, "card", 1, true) ~= nil
+end
+
+local function keyPart(inst: Instance)
+    if inst:IsA("BasePart") then return inst end
+    return inst:FindFirstChild("Handle") or inst:FindFirstChildWhichIsA("BasePart", true)
+end
+
+local function considerKey(d: Instance)
+    if (d:IsA("Tool") or d:IsA("Model") or d:IsA("BasePart")) and isKeyName(d.Name) then
+        keyList[d] = true
+    end
+end
+
+local function holdsKey(container: Instance?): boolean
+    if not container then return false end
+    for _, c in ipairs(container:GetChildren()) do
+        if c:IsA("Tool") and isKeyName(c.Name) then return true end
+    end
+    return false
+end
+
+local function hasKeycard(): boolean
+    return holdsKey(lp:FindFirstChildOfClass("Backpack")) or holdsKey(lp.Character)
+end
+
+local function grabKey(part: BasePart, inst: Instance, hrp: BasePart)
+    if firetouchinterest then
+        pcall(firetouchinterest, hrp, part, 0)
+        task.wait()
+        pcall(firetouchinterest, hrp, part, 1)
+    end
+    for _, d in ipairs(inst:GetDescendants()) do
+        if d:IsA("ProximityPrompt") and fireproximityprompt then
+            pcall(fireproximityprompt, d)
+        elseif d:IsA("ClickDetector") and fireclickdetector then
+            pcall(fireclickdetector, d)
+        end
+    end
+end
+
+-- varredura inicial do mapa em lotes, depois so os itens novos
+task.spawn(function()
+    local n = 0
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if not alive then return end
+        considerKey(d)
+        n += 1
+        if n % 400 == 0 then task.wait() end
+    end
+end)
+track(workspace.DescendantAdded:Connect(considerKey))
+
+task.spawn(function()
+    while alive do
+        task.wait(0.4)
+        if cfg.AutoKey then
+            local tn = teamName(lp)
+            local char = lp.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            -- so preso e criminoso. se ja tem cartao, ignora os do chao
+            if hrp and (tn == "inmates" or tn == "criminals") and not hasKeycard() then
+                for inst in pairs(keyList) do
+                    if not inst.Parent then
+                        keyList[inst] = nil
+                    elseif inst:IsDescendantOf(workspace) then
+                        local owner = inst:FindFirstAncestorOfClass("Model")
+                        if not (owner and Players:GetPlayerFromCharacter(owner)) then
+                            local part = keyPart(inst)
+                            if part and (part.Position - hrp.Position).Magnitude <= cfg.KeyRange then
+                                pcall(grabKey, part, inst, hrp)
+                                break
+                            end
+                        end
+                    end
+                end
+            end
+        end
     end
 end)
 
