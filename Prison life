@@ -35,7 +35,7 @@ cfg.AutoFire = cfg.AutoFire == true
 cfg.Legit = cfg.Legit == true
 cfg.Silent = cfg.Silent == true -- tiro vai no alvo sem a camera mexer
 cfg.HitChance = cfg.HitChance or 80 -- % de tiros que vao certos no modo silent
-cfg.RoleRules = cfg.RoleRules ~= false -- criminoso ignora presos. policia so mira preso com o simbolo de raiva
+cfg.RoleRules = cfg.RoleRules ~= false -- criminoso ignora presos. policia so mira preso com arma, cartao ou simbolo
 cfg.FireDelay = cfg.FireDelay or 0.1 -- segundos entre tiros (armas de tiro unico)
 cfg.FireHold = cfg.FireHold == true -- forca segurar o gatilho em qualquer arma
 cfg.StretchAmt = cfg.StretchAmt or 0.7 -- 1 = normal, menor = mais esticado
@@ -985,7 +985,9 @@ local function scanAngry()
     local res = {}
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= lp then
-            if string.find(plr.DisplayName, ANGRY, 1, true) or string.find(plr.Name, ANGRY, 1, true) then
+            local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+            if string.find(plr.DisplayName, ANGRY, 1, true) or string.find(plr.Name, ANGRY, 1, true)
+                or (hum and string.find(hum.DisplayName, ANGRY, 1, true)) then
                 res[plr] = true
             elseif plr.Character and hasAngryText(plr.Character) then
                 res[plr] = true
@@ -1107,6 +1109,28 @@ task.spawn(function()
     end
 end)
 
+-- arma na mao do preso (a mochila dos outros nao replica pro seu cliente)
+local GUN_NAMES = {
+    ["m9"] = true, ["remington 870"] = true, ["ak-47"] = true, ["m4a1"] = true,
+    ["mp5"] = true, ["fal"] = true, ["revolver"] = true, ["taser"] = true,
+}
+
+local function isGun(name: string): boolean
+    local n = string.lower(name)
+    return GUN_NAMES[n] == true
+        or string.find(n, "gun", 1, true) ~= nil
+        or string.find(n, "pistol", 1, true) ~= nil
+        or string.find(n, "rifle", 1, true) ~= nil
+        or string.find(n, "knife", 1, true) ~= nil
+end
+
+local function hasWeapon(char: Model): boolean
+    for _, c in ipairs(char:GetChildren()) do
+        if c:IsA("Tool") and isGun(c.Name) then return true end
+    end
+    return false
+end
+
 local function validTarget(plr: Player): (Model?, BasePart?)
     if plr == lp then return nil end
     if cfg.TeamCheck and plr.Team == lp.Team then return nil end
@@ -1114,7 +1138,11 @@ local function validTarget(plr: Player): (Model?, BasePart?)
     if char and cfg.RoleRules then
         local mine, theirs = teamName(lp), teamName(plr)
         if mine == "criminals" and theirs == "inmates" then return nil end
-        if mine == "guards" and theirs == "inmates" and not angry[plr] then return nil end
+        -- policia so mira preso com arma, cartao na mao ou o simbolo de raiva
+        if mine == "guards" and theirs == "inmates"
+            and not (angry[plr] or hasWeapon(char) or holdsKey(char)) then
+            return nil
+        end
     end
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not hum or hum.Health <= 0 then return nil end
