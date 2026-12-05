@@ -17,56 +17,70 @@ if getgenv().MilkAimCleanup then pcall(getgenv().MilkAimCleanup) end
 local AIM_X, AIM_Y = 0.5, 0.3333
 local STEP_NAME = "MilkAimStep"
 local SPRINT_STEP = "MilkSprintStep"
-local STRETCH_STEP = "MilkStretchStep"
+local STRETCH_PRE = "MilkStretchPre"
+local STRETCH_POST = "MilkStretchPost"
 
 local cfg = getgenv().MilkAim or {}
 getgenv().MilkAim = cfg
 cfg.Part = cfg.Part or "Head"
 cfg.Fov = cfg.Fov or 5
-cfg.Smooth = 1 -- 1 = trava seca (maximo)
+cfg.Smooth = cfg.Smooth or 1 -- 1 = trava seca (maximo), maior = mais suave
 cfg.LockMul = 4 -- folga do alvo travado, em multiplos do fov
 cfg.TeamCheck = cfg.TeamCheck ~= false
 cfg.WallCheck = cfg.WallCheck == true -- desligado = gruda atras da parede
 cfg.AutoJump = cfg.AutoJump ~= false
+cfg.JumpDelay = 0 -- segundos entre um pulo e outro. 0 = normal, sem espera
+cfg.Stretch = cfg.Stretch == true
+cfg.AutoFire = cfg.AutoFire == true
+cfg.Legit = cfg.Legit == true
+cfg.Silent = cfg.Silent == true -- tiro vai no alvo sem a camera mexer
+cfg.HitChance = cfg.HitChance or 80 -- % de tiros que vao certos no modo silent
+cfg.RoleRules = cfg.RoleRules ~= false -- criminoso ignora presos. policia so mira preso com o simbolo de raiva
+cfg.FireDelay = cfg.FireDelay or 0.1 -- segundos entre tiros (armas de tiro unico)
+cfg.FireHold = cfg.FireHold == true -- forca segurar o gatilho em qualquer arma
+cfg.StretchAmt = cfg.StretchAmt or 0.7 -- 1 = normal, menor = mais esticado
+cfg.StretchFix = cfg.StretchFix or 3 -- correcao da mira na tela esticada. maior = mira mais alta
+cfg.Esp = cfg.Esp == true
+cfg.FpsBoost = cfg.FpsBoost ~= false -- otimizador de fps (graficos no minimo)
+cfg.FpsCounter = cfg.FpsCounter ~= false -- contador de fps no canto superior direito
 cfg.Active = false
 cfg.SpreadMul = 4 -- 1 = normal
 cfg.SprintSpeed = 24 -- sprint automatico. ajuste aqui
 cfg.MinSpeed = 16 -- abaixo disso (deitado, agachado) o sprint nao age
-cfg.AimHeight = 1.2 -- studs acima do alvo. 0 = como era
-cfg.StretchOn = true -- tela esticada
-cfg.Stretch = 0.8 -- 1 = normal. menor = mais esticado
-cfg.FpsOn = true -- otimizador de fps: roda sozinho ao executar (trava 60 e limpa o mapa)
-cfg.FpsShow = true -- contador de fps sempre visivel
-cfg.Silent = cfg.Silent ~= false -- camera parada: o tiro vai no alvo sem mexer a tela
-cfg.SilentHeight = 0 -- studs acima da parte do alvo no silent. 0 = em cima dela
-cfg.Legit = cfg.Legit == true -- modo legit: mira humana, sem nada que chame atencao
-cfg.GuardRule = true -- de policia, a mira so pega prisioneiro marcado
-cfg.Mark = "💢" -- simbolo vermelho em cima do prisioneiro
-cfg.AutoCard = true -- pega o cartao de acesso sozinho ao chegar perto dele
-cfg.NoSkin = true -- tira roupa, acessorios e rosto do seu personagem
 cfg.Status = "procurando doze"
 
--- valores efetivos: no modo legit, tudo que chama atencao e limitado
-local function effFov(): number
-    return cfg.Legit and math.min(cfg.Fov, 3) or cfg.Fov
+-- ================= salvar configuracao =================
+local HttpService = svc("HttpService")
+local SAVE_FILE = "MilkHub_PrisonLife.json"
+local SAVE_KEYS = {
+    "Part", "Fov", "Smooth", "LockMul", "TeamCheck", "WallCheck", "AutoJump", "JumpDelay",
+    "Legit", "Silent", "HitChance", "RoleRules", "FpsBoost", "FpsCounter", "Esp", "Stretch", "StretchAmt", "StretchFix", "AutoFire", "FireDelay", "FireHold",
+    "SpreadMul", "SprintSpeed",
+}
+local lastSaved = ""
+
+if isfile and readfile and isfile(SAVE_FILE) then
+    local ok, data = pcall(function() return HttpService:JSONDecode(readfile(SAVE_FILE)) end)
+    if ok and type(data) == "table" then
+        for _, k in ipairs(SAVE_KEYS) do
+            if data[k] ~= nil and type(data[k]) == type(cfg[k]) then
+                cfg[k] = data[k]
+            end
+        end
+        if cfg.Part ~= "Head" and cfg.Part ~= "Torso" and cfg.Part ~= "Feet" then
+            cfg.Part = "Head"
+        end
+    end
 end
-local function effWall(): boolean
-    return cfg.Legit or cfg.WallCheck
-end
-local function effJump(): boolean
-    return cfg.AutoJump and not cfg.Legit
-end
-local function effSilent(): boolean
-    return cfg.Silent and not cfg.Legit
-end
-local function effHeight(): number
-    return cfg.Legit and 0 or cfg.AimHeight
-end
-local function effSpread(): number
-    return cfg.Legit and 1 or cfg.SpreadMul
-end
-local function effSprint(): number
-    return cfg.Legit and math.min(cfg.SprintSpeed, 20) or cfg.SprintSpeed
+
+local function saveCfg()
+    if not writefile then return end
+    local t = {}
+    for _, k in ipairs(SAVE_KEYS) do t[k] = cfg[k] end
+    local ok, str = pcall(function() return HttpService:JSONEncode(t) end)
+    if ok and str ~= lastSaved then
+        if pcall(writefile, SAVE_FILE, str) then lastSaved = str end
+    end
 end
 
 local alive = true
@@ -74,10 +88,10 @@ local connections = {}
 local locked: BasePart? = nil
 local scan
 local refresh
-local optimize
-local fpsLabel
-local silentTarget: BasePart? = nil
-local lastJump = 0
+local espClear
+local stopFire
+local applyBoost
+local stretchUndo
 local function track(c) table.insert(connections, c) return c end
 
 local function cleanup()
@@ -88,12 +102,14 @@ local function cleanup()
     connections = {}
     pcall(function() RunService:UnbindFromRenderStep(STEP_NAME) end)
     pcall(function() RunService:UnbindFromRenderStep(SPRINT_STEP) end)
-    pcall(function() RunService:UnbindFromRenderStep(STRETCH_STEP) end)
-    local capf = setfpscap or set_fps_cap
-    if capf then pcall(capf, 0) end
+    pcall(function() RunService:UnbindFromRenderStep(STRETCH_PRE) end)
+    pcall(function() RunService:UnbindFromRenderStep(STRETCH_POST) end)
+    if stretchUndo then pcall(stretchUndo) end
     local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
-    if hum and hum.WalkSpeed == effSprint() then hum.WalkSpeed = 16 end
+    if hum and hum.WalkSpeed == cfg.SprintSpeed then hum.WalkSpeed = 16 end
     if scan then pcall(scan, 1) end
+    if espClear then pcall(espClear) end
+    if stopFire then pcall(stopFire) end
     if cfg.Gui then pcall(function() cfg.Gui:Destroy() end) end
 end
 getgenv().MilkAimCleanup = cleanup
@@ -268,7 +284,7 @@ local content = mk("Frame", {
 corner(content, 12)
 stroke(content, Color3.fromRGB(70, 40, 140), 1)
 
-local TABS = { "Início", "Mira", "Doze", "Misc", "Configurações" }
+local TABS = { "Início", "Mira", "ESP", "Doze", "Misc", "Configurações" }
 local pages, tabBtns = {}, {}
 
 for _, name in ipairs(TABS) do
@@ -490,17 +506,33 @@ end
 do
     local pg = pages["Mira"]
     toggleRow(pg, "Mira", "Active", function() locked = nil end)
+    toggleRow(pg, "Silent (câmera parada)", "Silent", function() locked = nil end)
+    stepRow(pg, "Chance de acerto", function() return cfg.HitChance end, function(v) cfg.HitChance = v end, 40, 100, 5, function(v) return v .. "%" end)
     toggleRow(pg, "Modo legit", "Legit", function()
-        locked = nil
-        silentTarget = nil
-        if scan then pcall(scan) end
+        if cfg.Legit then
+            -- preset: mira suave e curta. nao mexe em alvo, altura nem pulo
+            cfg.Smooth = 5
+            cfg.Fov = 3
+            cfg.WallCheck = true
+            cfg.FireDelay = math.max(cfg.FireDelay, 0.2)
+            locked = nil
+        end
     end)
     toggleRow(pg, "Check de time", "TeamCheck", function() locked = nil end)
     toggleRow(pg, "Check de parede", "WallCheck", function() locked = nil end)
     toggleRow(pg, "Pular ao grudar", "AutoJump")
-    toggleRow(pg, "Silent (câmera parada)", "Silent", function() silentTarget = nil end)
+    toggleRow(pg, "Regras de time (preso/policia)", "RoleRules", function() locked = nil end)
+    toggleRow(pg, "Atirar ao grudar", "AutoFire")
+    toggleRow(pg, "Segurar tiro (metralhadora)", "FireHold")
     segRow(pg, "Alvo")
     stepRow(pg, "FOV", function() return cfg.Fov end, function(v) cfg.Fov = v end, 1, 10, 1)
+    stepRow(pg, "Suavidade", function() return cfg.Smooth end, function(v) cfg.Smooth = v end, 1, 10, 1)
+end
+
+-- pagina: esp
+do
+    local pg = pages["ESP"]
+    toggleRow(pg, "ESP", "Esp")
 end
 
 -- pagina: doze
@@ -524,6 +556,23 @@ do
     stepRow(pg, "Folga da trava", function() return cfg.LockMul end, function(v)
         cfg.LockMul = v
     end, 1, 8, 1, function(v) return "x" .. v end)
+    stepRow(pg, "Intervalo do pulo", function() return cfg.JumpDelay end, function(v)
+        cfg.JumpDelay = v
+    end, 0, 3, 0.1, function(v) return v .. "s" end)
+    stepRow(pg, "Intervalo do tiro", function() return cfg.FireDelay end, function(v)
+        cfg.FireDelay = v
+    end, 0.05, 1, 0.05, function(v) return v .. "s" end)
+    toggleRow(pg, "Tela esticada", "Stretch")
+    stepRow(pg, "Esticar", function() return cfg.StretchAmt end, function(v)
+        cfg.StretchAmt = v
+    end, 0.4, 1, 0.05, function(v) return tostring(v) end)
+    stepRow(pg, "Correção da mira", function() return cfg.StretchFix end, function(v)
+        cfg.StretchFix = v
+    end, 0, 8, 0.5)
+    toggleRow(pg, "Otimizador de FPS", "FpsBoost", function()
+        if cfg.FpsBoost and applyBoost then task.spawn(applyBoost) end
+    end)
+    toggleRow(pg, "Contador de FPS", "FpsCounter")
     textRow(pg, 44, function()
         return "Sprint automático sempre ligado. Deitado ou agachado ele não mexe."
     end)
@@ -533,7 +582,7 @@ end
 do
     local pg = pages["Configurações"]
     textRow(pg, 128, function()
-        return "Controle:\nD-pad cima: liga a mira\nD-pad direita: troca o alvo\nD-pad esquerda e baixo: FOV\nL2: pulo ao grudar"
+        return "Controle:\nD-pad cima: liga a mira\nD-pad direita: troca o alvo\nD-pad esquerda e baixo: FOV\nSelect: check de time\nL2: pulo ao grudar"
     end)
     local row = newRow(pg, 40)
     local b = mk("TextButton", {
@@ -605,22 +654,154 @@ local function onoff(v: boolean): string
 end
 
 refresh = function()
-    local r = radius(effFov())
+    local r = radius(cfg.Fov)
     circle.Size = UDim2.fromOffset(r * 2, r * 2)
     circleStroke.Color = cfg.Active and Color3.fromRGB(80, 220, 120) or Color3.new(1, 1, 1)
     info.Text = string.format(
-        "mira %s | legit %s | %s | fov %d | time %s | parede %s | pulo %s | %s",
+        "mira %s | %s | fov %d | pulo %s | %s",
         onoff(cfg.Active),
-        onoff(cfg.Legit),
         NAMES[cfg.Part],
-        effFov(),
-        onoff(cfg.TeamCheck),
-        onoff(effWall()),
-        onoff(effJump()),
+        cfg.Fov,
+        onoff(cfg.AutoJump),
         cfg.Status
     )
     for _, u in ipairs(updaters) do pcall(u) end
+    pcall(saveCfg)
 end
+
+-- ================= fps =================
+local fpsLabel = mk("TextLabel", {
+    Name = "Fps",
+    AnchorPoint = Vector2.new(1, 0),
+    Position = UDim2.new(1, -12, 0, 8),
+    Size = UDim2.fromOffset(100, 22),
+    BackgroundTransparency = 1,
+    TextXAlignment = Enum.TextXAlignment.Right,
+    Font = Enum.Font.GothamBold,
+    TextSize = 16,
+    TextStrokeTransparency = 0.4,
+    TextColor3 = TEXT,
+    Text = "",
+}, gui)
+
+do
+    local frames, acc = 0, 0
+    track(RunService.Heartbeat:Connect(function(dt)
+        frames += 1
+        acc += dt
+        if acc >= 0.5 then
+            local fps = math.floor(frames / acc + 0.5)
+            frames, acc = 0, 0
+            fpsLabel.Visible = cfg.FpsCounter
+            fpsLabel.Text = "FPS " .. fps
+            if fps >= 50 then
+                fpsLabel.TextColor3 = Color3.fromRGB(80, 220, 120)
+            elseif fps >= 30 then
+                fpsLabel.TextColor3 = Color3.fromRGB(240, 200, 60)
+            else
+                fpsLabel.TextColor3 = Color3.fromRGB(240, 80, 80)
+            end
+        end
+    end))
+end
+
+-- otimizador: graficos no minimo. nao desfaz sozinho (reentre no jogo pra voltar)
+local function setProp(o: Instance, k: string, v)
+    pcall(function() o[k] = v end)
+end
+
+local function boostInstance(d: Instance)
+    if d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam") or d:IsA("Smoke")
+        or d:IsA("Fire") or d:IsA("Sparkles")
+        or d:IsA("PointLight") or d:IsA("SpotLight") or d:IsA("SurfaceLight") then
+        setProp(d, "Enabled", false)
+    elseif d:IsA("BasePart") then
+        setProp(d, "Material", Enum.Material.SmoothPlastic)
+        setProp(d, "Reflectance", 0)
+        setProp(d, "CastShadow", false)
+        if d:IsA("MeshPart") then
+            setProp(d, "RenderFidelity", Enum.RenderFidelity.Performance)
+            setProp(d, "TextureID", "")
+        end
+    elseif d:IsA("SurfaceAppearance") then
+        pcall(function() d:Destroy() end)
+    elseif d:IsA("SpecialMesh") then
+        setProp(d, "TextureId", "")
+    elseif d:IsA("Decal") or d:IsA("Texture") then
+        setProp(d, "Transparency", 1)
+    elseif d:IsA("Accessory") or d:IsA("Shirt") or d:IsA("Pants") or d:IsA("ShirtGraphic")
+        or d:IsA("CharacterMesh") then
+        -- tira roupa e acessorio dos outros jogadores (menos coisa pra desenhar)
+        local m = d:FindFirstAncestorOfClass("Model")
+        if m and m ~= lp.Character and Players:GetPlayerFromCharacter(m) then
+            pcall(function() d:Destroy() end)
+        end
+    end
+end
+
+-- qualidade, iluminacao e agua. repete de tempos em tempos porque o jogo pode religar
+local function applyLight()
+    pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
+    pcall(function() settings().Rendering.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level04 end)
+    pcall(function()
+        UserSettings():GetService("UserGameSettings").SavedQualityLevel = Enum.SavedQualityLevel.QualityLevel1
+    end)
+    pcall(function() svc("MaterialService").Use2022Materials = false end)
+    if setfpscap then pcall(setfpscap, 999) end
+
+    local L = svc("Lighting")
+    setProp(L, "GlobalShadows", false)
+    setProp(L, "FogEnd", 9e9)
+    setProp(L, "ShadowSoftness", 0)
+    setProp(L, "EnvironmentSpecularScale", 0)
+    setProp(L, "EnvironmentDiffuseScale", 0)
+    -- sem as luzes do mapa fica escuro, entao clareia o ambiente pra compensar
+    setProp(L, "Brightness", 2)
+    setProp(L, "Ambient", Color3.fromRGB(150, 150, 150))
+    setProp(L, "OutdoorAmbient", Color3.fromRGB(150, 150, 150))
+    for _, e in ipairs(L:GetDescendants()) do
+        if e:IsA("PostEffect") then
+            setProp(e, "Enabled", false)
+        elseif e:IsA("Atmosphere") then
+            setProp(e, "Density", 0)
+            setProp(e, "Haze", 0)
+        end
+    end
+
+    local t = workspace:FindFirstChildOfClass("Terrain")
+    if t then
+        setProp(t, "WaterWaveSize", 0)
+        setProp(t, "WaterWaveSpeed", 0)
+        setProp(t, "WaterReflectance", 0)
+        setProp(t, "Decoration", false)
+    end
+end
+
+applyBoost = function()
+    applyLight()
+
+    -- varre o mapa em lotes pra nao travar o jogo
+    local n = 0
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if not alive then return end
+        boostInstance(d)
+        n += 1
+        if n % 300 == 0 then task.wait() end
+    end
+end
+
+task.spawn(function()
+    while alive do
+        task.wait(5)
+        if cfg.FpsBoost then pcall(applyLight) end
+    end
+end)
+
+track(workspace.DescendantAdded:Connect(function(d)
+    if alive and cfg.FpsBoost then boostInstance(d) end
+end))
+
+if cfg.FpsBoost then task.spawn(applyBoost) end
 
 -- ================= doze =================
 -- SpreadRadius no modulo e nas copias vivas da memoria
@@ -644,7 +825,7 @@ local function getModule()
 end
 
 scan = function(mul: number?)
-    local m = mul or effSpread()
+    local m = mul or cfg.SpreadMul
     local n = 0
 
     local mod = getModule()
@@ -675,6 +856,70 @@ task.spawn(function()
     end
 end)
 
+-- ================= esp (so box) =================
+local espObjs = {}
+
+local function espRemove(plr)
+    local o = espObjs[plr]
+    if o then
+        pcall(function() o.bb:Destroy() end)
+        espObjs[plr] = nil
+    end
+end
+
+espClear = function()
+    for plr in pairs(espObjs) do espRemove(plr) end
+end
+
+local function espCreate(plr, char, root)
+    local bb = Instance.new("BillboardGui")
+    bb.Name = "MilkEspBox"
+    bb.AlwaysOnTop = true
+    bb.Size = UDim2.fromScale(4, 6) -- em studs
+    bb.Adornee = root
+    bb.Parent = gui.Parent
+
+    local box = mk("Frame", {
+        Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+    }, bb)
+    local st = Instance.new("UIStroke")
+    st.Thickness = 1.5
+    st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    st.Parent = box
+
+    espObjs[plr] = { bb = bb, stroke = st, char = char }
+end
+
+track(RunService.Heartbeat:Connect(function()
+    if not alive then return end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local char = plr.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local show = cfg.Esp and plr ~= lp and hum ~= nil and root ~= nil and hum.Health > 0
+            and (plr.Team == nil or plr.Team ~= lp.Team) -- so inimigos
+        if show then
+            local o = espObjs[plr]
+            if o and o.char ~= char then
+                espRemove(plr)
+                o = nil
+            end
+            if not o then
+                espCreate(plr, char, root)
+                o = espObjs[plr]
+            end
+            o.stroke.Color = plr.TeamColor.Color
+        else
+            espRemove(plr)
+        end
+    end
+    for plr in pairs(espObjs) do
+        if not plr.Parent then espRemove(plr) end
+    end
+end))
+
 -- ================= atalhos do controle =================
 track(UserInputService.InputBegan:Connect(function(input)
     local k = input.KeyCode
@@ -689,91 +934,121 @@ track(UserInputService.InputBegan:Connect(function(input)
         cfg.Fov = math.min(10, cfg.Fov + 1)
     elseif k == Enum.KeyCode.DPadDown then
         cfg.Fov = math.max(1, cfg.Fov - 1)
+    elseif k == Enum.KeyCode.ButtonSelect then
+        cfg.TeamCheck = not cfg.TeamCheck
+        locked = nil
     elseif k == Enum.KeyCode.ButtonL2 then
         cfg.AutoJump = not cfg.AutoJump
     end
     pcall(refresh)
 end))
 
--- ================= regra da policia =================
-local function teamHas(t: Team?, word: string): boolean
-    return t ~= nil and t.Name:lower():find(word, 1, true) ~= nil
-end
+-- ================= mira =================
+-- simbolo de raiva em cima do preso. procura o emoji no texto de etiquetas
+local ANGRY = "\u{1F4A2}"
+local angry = {}
 
-local markCache = setmetatable({}, { __mode = "k" })
-
-local function isMark(o: Instance): boolean
-    return (o:IsA("TextLabel") or o:IsA("TextButton"))
-        and o.Visible
-        and o.Text:find(cfg.Mark, 1, true) ~= nil
-end
-
-local function scanMark(char: Model): boolean
-    -- 1) simbolo dentro do personagem
-    for _, o in ipairs(char:GetDescendants()) do
-        if isMark(o) then
-            local bb = o:FindFirstAncestorOfClass("BillboardGui")
-            if not bb or bb.Enabled then return true end
-        end
-    end
-    -- 2) simbolo no seu PlayerGui apontando para o personagem
-    local pg = lp:FindFirstChildOfClass("PlayerGui")
-    if pg then
-        for _, g in ipairs(pg:GetChildren()) do
-            if g:IsA("BillboardGui") and g.Enabled and g.Adornee
-                and g.Adornee:IsDescendantOf(char) then
-                for _, o in ipairs(g:GetDescendants()) do
-                    if isMark(o) then return true end
-                end
-            end
+local function hasAngryText(root: Instance): boolean
+    for _, d in ipairs(root:GetDescendants()) do
+        if (d:IsA("TextLabel") or d:IsA("TextButton")) and string.find(d.Text, ANGRY, 1, true) then
+            return true
         end
     end
     return false
 end
 
--- confere a cada 0.25s por jogador, para nao pesar
-local function hasMark(plr: Player, char: Model): boolean
-    local now = os.clock()
-    local c = markCache[plr]
-    if c and now - c.t < 0.25 then return c.v end
-    local v = scanMark(char)
-    markCache[plr] = { t = now, v = v }
-    return v
+local function scanAngry()
+    local res = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= lp then
+            if string.find(plr.DisplayName, ANGRY, 1, true) or string.find(plr.Name, ANGRY, 1, true) then
+                res[plr] = true
+            elseif plr.Character and hasAngryText(plr.Character) then
+                res[plr] = true
+            end
+        end
+    end
+    -- etiquetas que o jogo coloca no PlayerGui, ligadas a cabeca dos outros
+    local pg = lp:FindFirstChildOfClass("PlayerGui")
+    if pg then
+        for _, d in ipairs(pg:GetDescendants()) do
+            if d:IsA("BillboardGui") and d.Adornee then
+                local m = d.Adornee:IsA("Model") and d.Adornee or d.Adornee:FindFirstAncestorOfClass("Model")
+                local plr = m and Players:GetPlayerFromCharacter(m)
+                if plr and plr ~= lp and hasAngryText(d) then
+                    res[plr] = true
+                end
+            end
+        end
+    end
+    angry = res
 end
 
--- ================= mira =================
+local function teamName(plr: Player): string
+    return plr.Team and string.lower(plr.Team.Name) or ""
+end
+
+task.spawn(function()
+    while alive do
+        if cfg.RoleRules and teamName(lp) == "guards" then
+            pcall(scanAngry)
+        end
+        task.wait(1)
+    end
+end)
+
 local function validTarget(plr: Player): (Model?, BasePart?)
     if plr == lp then return nil end
     if cfg.TeamCheck and plr.Team == lp.Team then return nil end
     local char = plr.Character
+    if char and cfg.RoleRules then
+        local mine, theirs = teamName(lp), teamName(plr)
+        if mine == "criminals" and theirs == "inmates" then return nil end
+        if mine == "guards" and theirs == "inmates" and not angry[plr] then return nil end
+    end
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not hum or hum.Health <= 0 then return nil end
-    if cfg.GuardRule and teamHas(lp.Team, "guard") then
-        if not teamHas(plr.Team, "inmate") then return nil end
-        if not hasMark(plr, char) then return nil end
-    end
     local part = getPart(char, cfg.Part)
     if not part then return nil end
     return char, part
 end
 
+-- modo legit: tremida leve na mira e tempo de reacao ao achar alvo
+local jitter = Vector3.new()
+local nextJitter = 0
+local missOffset = Vector3.new()
+local nextMiss = 0
+local reactUntil = 0
+
+-- ponto de mira: centro da parte escolhida
+local function aimPos(part: BasePart): Vector3
+    local p = part.Position
+    if cfg.Legit then
+        p += jitter
+    end
+    if cfg.Silent then
+        p += missOffset
+    end
+    return p
+end
+
 local function visible(cam: Camera, part: BasePart, char: Model): boolean
-    if not effWall() then return true end
+    if not cfg.WallCheck then return true end
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
     params.FilterDescendantsInstances = { lp.Character, char }
     local origin = cam.CFrame.Position
-    return workspace:Raycast(origin, part.Position - origin, params) == nil
+    return workspace:Raycast(origin, aimPos(part) - origin, params) == nil
 end
 
 local function screenDist(cam: Camera, part: BasePart): number?
-    local pos, onScreen = cam:WorldToViewportPoint(part.Position + Vector3.new(0, effHeight(), 0))
+    local pos, onScreen = cam:WorldToViewportPoint(aimPos(part))
     if not onScreen or pos.Z <= 0 then return nil end
     return (Vector2.new(pos.X, pos.Y) - aimPoint(cam)).Magnitude
 end
 
 local function pickTarget(cam: Camera): BasePart?
-    local r = radius(effFov())
+    local r = radius(cfg.Fov)
 
     -- mantem o alvo travado enquanto estiver dentro da folga
     if locked and locked.Parent then
@@ -802,93 +1077,222 @@ local function pickTarget(cam: Camera): BasePart?
     return best
 end
 
--- jitter e reacao humana do modo legit
-local noise = Vector3.zero
-local noiseAt = 0
-local reactUntil = 0
-
-local function aimAt(cam: Camera, part: BasePart, alpha: number?)
+local function aimAt(cam: Camera, part: BasePart)
     local ap = aimPoint(cam)
     local ray = cam:ViewportPointToRay(ap.X, ap.Y)
     local from = ray.Direction.Unit
-    local target = part.Position + Vector3.new(0, effHeight(), 0)
-    if cfg.Legit then target += noise end
-    local to = (target - cam.CFrame.Position).Unit
+    if cfg.Stretch then
+        -- tela esticada: o jogo enxerga a vertical do ponto de mira encolhida,
+        -- entao corrige a direcao pra o tiro cair no ponto certo (peito)
+        local sa = math.max(-1, 1 - (1 - math.clamp(cfg.StretchAmt, 0.3, 1)) * cfg.StretchFix)
+        local look, up, right = cam.CFrame.LookVector, cam.CFrame.UpVector, cam.CFrame.RightVector
+        local d = from:Dot(look)
+        if d > 1e-3 then
+            local kx = from:Dot(right) / d
+            local ky = from:Dot(up) / d
+            from = (look + right * kx + up * (ky * sa)).Unit
+        end
+    end
+    local to = (aimPos(part) - cam.CFrame.Position).Unit
     local dot = math.clamp(from:Dot(to), -1, 1)
     local axis = from:Cross(to)
     if axis.Magnitude < 1e-5 then return end
-    local ang = math.acos(dot)
-    if alpha then ang *= alpha end -- legit: gira so uma fatia por quadro
-    local delta = CFrame.fromAxisAngle(axis.Unit, ang)
+    local delta = CFrame.fromAxisAngle(axis.Unit, math.acos(dot) / math.max(1, cfg.Smooth))
     local pos = cam.CFrame.Position
     local rot = cam.CFrame - pos
     cam.CFrame = CFrame.new(pos) * delta * rot
 end
 
--- ================= silent =================
--- o jogo pega o raio do ponto de mira na camera. aqui o raio vai pro alvo,
--- e a camera nao se mexe
-local silentHooked = false
-if hookmetamethod and getnamecallmethod and checkcaller then
-    local old
-    local function handler(self, ...)
-        local m = getnamecallmethod()
-        if alive and silentTarget and cfg.Silent
-            and (m == "ViewportPointToRay" or m == "ScreenPointToRay")
-            and self == workspace.CurrentCamera and not checkcaller() then
-            local from = self.CFrame.Position
-            local to = silentTarget.Position + Vector3.new(0, cfg.SilentHeight, 0)
-            return Ray.new(from, (to - from).Unit)
-        end
-        return old(self, ...)
-    end
-    local ok = pcall(function()
-        old = hookmetamethod(game, "__namecall", newcclosure and newcclosure(handler) or handler)
-    end)
-    silentHooked = ok and old ~= nil
+local lastJump = 0
+local lastFire = 0
+local firing = false
+local firingTool: Tool? = nil
+local AUTO_GUNS = { ["AK-47"] = true, ["M4A1"] = true, ["MP5"] = true, ["FAL"] = true }
+
+local function pressFire(tool: Tool)
+    pcall(function() tool:Activate() end)
 end
 
-RunService:BindToRenderStep(STEP_NAME, Enum.RenderPriority.Camera.Value + 1, function(dt: number)
+local function releaseFire(tool: Tool?)
+    if tool then
+        pcall(function() tool:Deactivate() end)
+    end
+end
+
+stopFire = function()
+    if firing then
+        releaseFire(firingTool)
+        firing = false
+        firingTool = nil
+    end
+end
+
+local function doFire()
+    local char = lp.Character
+    local tool = char and char:FindFirstChildOfClass("Tool")
+    if not tool then
+        stopFire()
+        return
+    end
+    if cfg.FireHold or AUTO_GUNS[tool.Name] then
+        -- metralhadora: segura o gatilho enquanto estiver travado
+        if firing and firingTool ~= tool then stopFire() end
+        if not firing then
+            pressFire(tool)
+            firing = true
+            firingTool = tool
+        end
+    elseif os.clock() - lastFire >= cfg.FireDelay then
+        -- tiro unico: um clique por intervalo
+        lastFire = os.clock()
+        pressFire(tool)
+        releaseFire(tool)
+    end
+end
+
+-- ================= mira do tiro (mouse falso) =================
+-- enquanto ha alvo travado, o jogo "ve" o mouse em cima do alvo.
+-- sem isso, o tiro por Tool:Activate sai pro teto (mouse nunca mexeu)
+local spoofPart: BasePart? = nil
+
+if hookmetamethod and getnamecallmethod then
+    pcall(function()
+        local mouse = lp:GetMouse()
+        local function screenOf(kind: string)
+            local cam = workspace.CurrentCamera
+            local part = spoofPart
+            if not cam or not part then return nil end
+            if kind == "view" then
+                return cam:WorldToViewportPoint(aimPos(part))
+            end
+            return cam:WorldToScreenPoint(aimPos(part))
+        end
+
+        local oldIndex
+        oldIndex = hookmetamethod(game, "__index", function(self, key)
+            if alive and spoofPart and self == mouse and not (checkcaller and checkcaller()) then
+                if key == "Hit" then
+                    return CFrame.new(aimPos(spoofPart))
+                elseif key == "Target" then
+                    return spoofPart
+                elseif key == "X" then
+                    local v = screenOf("screen")
+                    if v then return v.X end
+                elseif key == "Y" then
+                    local v = screenOf("screen")
+                    if v then return v.Y end
+                end
+            end
+            return oldIndex(self, key)
+        end)
+
+        local oldNamecall
+        oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+            if alive and spoofPart and getnamecallmethod() == "GetMouseLocation"
+                and not (checkcaller and checkcaller()) then
+                local v = screenOf("view")
+                if v then return Vector2.new(v.X, v.Y) end
+            end
+            return oldNamecall(self, ...)
+        end)
+    end)
+end
+
+RunService:BindToRenderStep(STEP_NAME, Enum.RenderPriority.Camera.Value + 1, function()
     if not alive or not cfg.Active then
         locked = nil
-        silentTarget = nil
+        spoofPart = nil
+        stopFire()
         return
     end
     local cam = workspace.CurrentCamera
     if not cam then return end
 
-    local now = os.clock()
-    if now >= noiseAt then
-        noiseAt = now + 0.25
-        noise = Vector3.new(math.random() - 0.5, math.random() - 0.5, math.random() - 0.5) * 0.8
+    local target = pickTarget(cam)
+
+    if cfg.Silent then
+        -- erra de proposito alguns tiros pra nao ficar perfeito
+        local now = os.clock()
+        if now >= nextMiss then
+            if math.random() * 100 > cfg.HitChance then
+                local dir = Vector3.new(math.random() - 0.5, math.random() - 0.5, math.random() - 0.5)
+                if dir.Magnitude > 0.01 then
+                    missOffset = dir.Unit * (2 + math.random() * 2)
+                else
+                    missOffset = Vector3.new()
+                end
+            else
+                missOffset = Vector3.new()
+            end
+            nextMiss = now + 0.3 + math.random() * 0.3
+        end
     end
 
-    local target = pickTarget(cam)
-    if target and target ~= locked then
-        -- legit: demora um pouco para reagir ao alvo novo
-        reactUntil = cfg.Legit and (now + 0.15 + math.random() * 0.15) or 0
-        if effJump() and now - lastJump > 1.5 then
-            local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
-            if hum and hum.FloorMaterial ~= Enum.Material.Air then
-                hum.Jump = true
-                lastJump = now
-            end
+    if cfg.Legit then
+        local now = os.clock()
+        if now >= nextJitter then
+            jitter = Vector3.new(math.random() - 0.5, math.random() - 0.5, math.random() - 0.5) * 0.8
+            nextJitter = now + 0.15 + math.random() * 0.2
+        end
+        -- tempo de reacao: espera um instante depois de achar o alvo
+        if target and target ~= locked then
+            reactUntil = now + 0.15 + math.random() * 0.2
+        end
+        if target and now < reactUntil then
+            locked = target
+            spoofPart = nil
+            stopFire()
+            return
+        end
+    end
+    if target and cfg.AutoJump and os.clock() - lastJump >= cfg.JumpDelay then -- pula sem parar enquanto travado
+        local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+        if hum and hum.FloorMaterial ~= Enum.Material.Air then
+            hum.Jump = true
+            lastJump = os.clock()
         end
     end
     locked = target
-
-    if target and effSilent() and silentHooked then
-        silentTarget = target
+    spoofPart = target
+    if target then
+        if not cfg.Silent then aimAt(cam, target) end
+        if cfg.AutoFire then doFire() else stopFire() end
     else
-        silentTarget = nil
-        local armed = not cfg.Legit
-            or (lp.Character ~= nil and lp.Character:FindFirstChildOfClass("Tool") ~= nil)
-        if target and armed and now >= reactUntil then
-            local alpha = nil
-            if cfg.Legit then alpha = math.clamp(1 - math.exp(-dt * 9), 0, 0.5) end
-            aimAt(cam, target, alpha)
-        end
+        stopFire()
     end
+end)
+
+-- ================= tela esticada =================
+local stretchApplied = false
+local appliedAmt = 1
+
+local function stretchMatrix(a: number): CFrame
+    return CFrame.new(0, 0, 0, 1, 0, 0, 0, a, 0, 0, 0, 1)
+end
+
+stretchUndo = function()
+    if stretchApplied then
+        local cam = workspace.CurrentCamera
+        if cam then
+            pcall(function() cam.CFrame = cam.CFrame * stretchMatrix(1 / appliedAmt) end)
+        end
+        stretchApplied = false
+    end
+end
+
+-- desfaz antes da camera do jogo atualizar, aplica depois de tudo
+RunService:BindToRenderStep(STRETCH_PRE, Enum.RenderPriority.First.Value, function()
+    stretchUndo()
+end)
+
+RunService:BindToRenderStep(STRETCH_POST, Enum.RenderPriority.Last.Value, function()
+    if not alive or not cfg.Stretch then return end
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    local a = math.clamp(cfg.StretchAmt, 0.3, 1)
+    cam.CFrame = cam.CFrame * stretchMatrix(a)
+    appliedAmt = a
+    stretchApplied = true
 end)
 
 -- ================= sprint automatico =================
@@ -897,228 +1301,7 @@ RunService:BindToRenderStep(SPRINT_STEP, Enum.RenderPriority.Character.Value + 1
     local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
     if not hum or hum.Health <= 0 then return end
     if hum.MoveDirection.Magnitude > 0 and hum.WalkSpeed >= cfg.MinSpeed then
-        hum.WalkSpeed = effSprint()
-    end
-end)
-
--- ================= tela esticada =================
-RunService:BindToRenderStep(STRETCH_STEP, Enum.RenderPriority.Camera.Value + 2, function()
-    if not alive or not cfg.StretchOn then return end
-    local cam = workspace.CurrentCamera
-    if not cam then return end
-    cam.CFrame = cam.CFrame * CFrame.new(0, 0, 0, 1, 0, 0, 0, cfg.Stretch, 0, 0, 0, 1)
-end)
-
--- ================= otimizador de fps =================
-local FPS_CAP = 60
-local Lighting = svc("Lighting")
-
-local function capFps(n: number)
-    local f = setfpscap or set_fps_cap
-    if f then pcall(f, n) end
-end
-
--- personagens (players e npcs) ficam intactos
-local function inChar(o: Instance): boolean
-    local m = o:FindFirstAncestorOfClass("Model")
-    return m ~= nil and m:FindFirstChildOfClass("Humanoid") ~= nil
-end
-
-local function slim(o: Instance)
-    if not cfg.FpsOn then return end
-    if o:IsA("ParticleEmitter") or o:IsA("Trail") or o:IsA("Beam")
-        or o:IsA("Smoke") or o:IsA("Fire") or o:IsA("Sparkles") then
-        o.Enabled = false
-    elseif o:IsA("Decal") or o:IsA("Texture") or o:IsA("SurfaceAppearance") then
-        if not inChar(o) then o:Destroy() end
-    elseif o:IsA("BasePart") and not o:IsA("Terrain") then
-        if inChar(o) then return end
-        o.CastShadow = false
-        o.Reflectance = 0
-        if o:IsA("MeshPart") then
-            o.RenderFidelity = Enum.RenderFidelity.Performance
-        end
-        if o.Material ~= Enum.Material.Neon and o.Material ~= Enum.Material.ForceField then
-            o.Material = Enum.Material.SmoothPlastic
-        end
-    end
-end
-
-local function slimLighting()
-    pcall(function()
-        Lighting.GlobalShadows = false
-        Lighting.FogEnd = 9e9
-        Lighting.ShadowSoftness = 0
-    end)
-    if sethiddenproperty then
-        pcall(sethiddenproperty, Lighting, "Technology", Enum.Technology.Compatibility)
-    end
-    for _, e in ipairs(Lighting:GetChildren()) do
-        pcall(function()
-            if e:IsA("PostEffect") then
-                e.Enabled = false
-            elseif e:IsA("Atmosphere") then
-                e.Density = 0
-                e.Haze = 0
-            end
-        end)
-    end
-    pcall(function()
-        local t = workspace:FindFirstChildOfClass("Terrain")
-        if t then
-            t.WaterReflectance = 0
-            t.WaterWaveSize = 0
-            t.WaterWaveSpeed = 0
-            t.Decoration = false
-        end
-    end)
-    pcall(function()
-        settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 -- low (minimo)
-        settings().Rendering.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level04
-    end)
-    pcall(function()
-        local ugs = UserSettings():GetService("UserGameSettings")
-        ugs.SavedQualityLevel = Enum.SavedQualityLevel.QualityLevel1
-        ugs.GraphicsQualityLevel = 1
-    end)
-end
-
-local sweeping = false
-optimize = function()
-    if not cfg.FpsOn then
-        capFps(0)
-        return
-    end
-    capFps(FPS_CAP)
-    slimLighting()
-    if sweeping then return end
-    sweeping = true
-    task.spawn(function()
-        local list = workspace:GetDescendants()
-        for i, o in ipairs(list) do
-            if not alive or not cfg.FpsOn then break end
-            pcall(slim, o)
-            if i % 400 == 0 then task.wait() end
-        end
-        sweeping = false
-    end)
-end
-
-track(workspace.DescendantAdded:Connect(function(o)
-    if alive and cfg.FpsOn then task.defer(pcall, slim, o) end
-end))
-
--- reaplica trava e luz, alguns jogos resetam
-task.spawn(function()
-    while alive do
-        if cfg.FpsOn then
-            capFps(FPS_CAP)
-            slimLighting()
-        end
-        task.wait(5)
-    end
-end)
-
-optimize()
-
--- ================= contador de fps =================
-fpsLabel = mk("TextLabel", {
-    Name = "Fps",
-    Size = UDim2.fromOffset(84, 22),
-    AnchorPoint = Vector2.new(1, 0.5),
-    Position = UDim2.new(1, -8, 0.5, 0), -- lado direito, no meio. mude o 0.5 para subir ou descer
-    BackgroundColor3 = Color3.new(0, 0, 0),
-    BackgroundTransparency = 0.4,
-    Text = "FPS --",
-    TextColor3 = Color3.fromRGB(80, 220, 120),
-    Font = Enum.Font.GothamBold,
-    TextSize = 14,
-    Visible = cfg.FpsShow == true,
-}, gui)
-corner(fpsLabel, 6)
-
-do
-    local frames, acc = 0, 0
-    track(RunService.Heartbeat:Connect(function(dt: number)
-        frames += 1
-        acc += dt
-        if acc >= 0.5 then
-            local fps = math.floor(frames / acc + 0.5)
-            fpsLabel.Text = "FPS " .. fps
-            fpsLabel.TextColor3 = fps >= 55 and Color3.fromRGB(80, 220, 120)
-                or fps >= 30 and Color3.fromRGB(240, 200, 70)
-                or Color3.fromRGB(240, 80, 80)
-            frames, acc = 0, 0
-        end
-    end))
-end
-
--- ================= sem skin =================
-local function killSkin(o: Instance)
-    if not cfg.NoSkin then return end
-    pcall(function()
-        if o:IsA("Accessory") or o:IsA("Shirt") or o:IsA("Pants")
-            or o:IsA("ShirtGraphic") or o:IsA("CharacterMesh")
-            or (o:IsA("Decal") and o.Name == "face") then
-            o:Destroy()
-        end
-    end)
-end
-
-local function hookChar(char: Model?)
-    if not char then return end
-    for _, o in ipairs(char:GetDescendants()) do killSkin(o) end
-    -- roupa carrega depois do spawn
-    track(char.DescendantAdded:Connect(function(o)
-        task.defer(killSkin, o)
-    end))
-end
-
-hookChar(lp.Character)
-track(lp.CharacterAdded:Connect(hookChar))
-
--- ================= cartao de acesso =================
--- chegou perto do cartao, ele vai pro inventario sem clicar
-local CARD_RANGE = 8
-local cardBusy = false
-
--- so vale para prisioneiro (Inmates) e criminoso (Criminals)
-local function cardTeam(): boolean
-    local t = lp.Team
-    if not t then return false end
-    local n = t.Name:lower()
-    return n:find("inmate") ~= nil or n:find("criminal") ~= nil
-end
-
-local function owns(name: string)
-    return (lp.Backpack and lp.Backpack:FindFirstChild(name))
-        or (lp.Character and lp.Character:FindFirstChild(name))
-end
-
-task.spawn(function()
-    while alive do
-        task.wait(0.25)
-        local root = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
-        if cfg.AutoCard and root and not cardBusy and cardTeam() then
-            local items = workspace:FindFirstChild("Prison_ITEMS")
-            local giver = items and items:FindFirstChild("giver")
-            local remote = workspace:FindFirstChild("Remote")
-            local handler = remote and remote:FindFirstChild("ItemHandler")
-            if giver and handler then
-                for _, m in ipairs(giver:GetChildren()) do
-                    local pick = m:FindFirstChild("ITEMPICKUP")
-                    if pick and pick:IsA("BasePart") and m.Name:lower():find("key")
-                        and (pick.Position - root.Position).Magnitude <= CARD_RANGE
-                        and not owns(m.Name) then
-                        cardBusy = true
-                        pcall(function() handler:InvokeServer(pick) end)
-                        task.wait(2)
-                        cardBusy = false
-                        break
-                    end
-                end
-            end
-        end
+        hum.WalkSpeed = cfg.SprintSpeed
     end
 end)
 
