@@ -33,8 +33,8 @@ cfg.JumpDelay = 0 -- segundos entre um pulo e outro. 0 = normal, sem espera
 cfg.Stretch = cfg.Stretch == true
 cfg.AutoFire = cfg.AutoFire == true
 cfg.Legit = cfg.Legit == true
-cfg.AimNear = 2 -- studs acima da cabeca quando o alcance e perto
-cfg.AimFar = 10 -- studs acima da cabeca quando o alcance e longe
+cfg.AimNear = cfg.AimNear or 2 -- studs acima da cabeca quando o alcance e perto
+cfg.AimFar = cfg.AimFar or 20 -- studs acima da cabeca quando o alcance e longe
 cfg.AimRange = cfg.AimRange or "far" -- "near" ou "far"
 cfg.RoleRules = cfg.RoleRules ~= false -- criminoso ignora presos. policia so mira preso armado
 cfg.FireDelay = cfg.FireDelay or 0.1 -- segundos entre tiros (armas de tiro unico)
@@ -53,7 +53,7 @@ local HttpService = svc("HttpService")
 local SAVE_FILE = "MilkHub_PrisonLife.json"
 local SAVE_KEYS = {
     "Part", "Fov", "Smooth", "LockMul", "TeamCheck", "WallCheck", "AutoJump", "JumpDelay",
-    "Legit", "AimRange", "RoleRules", "Esp", "Stretch", "StretchAmt", "AutoFire", "FireDelay", "FireHold", "FireClick",
+    "Legit", "AimRange", "AimNear", "AimFar", "RoleRules", "Esp", "Stretch", "StretchAmt", "AutoFire", "FireDelay", "FireHold", "FireClick",
     "SpreadMul", "SprintSpeed",
 }
 local lastSaved = ""
@@ -566,6 +566,8 @@ do
             farB.BackgroundColor3 = (cfg.AimRange == "far") and PURPLE or BTN
         end)
     end
+    stepRow(pg, "Altura perto", function() return cfg.AimNear end, function(v) cfg.AimNear = v end, 0, 30, 0.5)
+    stepRow(pg, "Altura longe", function() return cfg.AimFar end, function(v) cfg.AimFar = v end, 0, 60, 1)
     stepRow(pg, "Suavidade", function() return cfg.Smooth end, function(v) cfg.Smooth = v end, 1, 10, 1)
 end
 
@@ -615,7 +617,7 @@ end
 do
     local pg = pages["Configurações"]
     textRow(pg, 144, function()
-        return "Controle:\nD-pad cima: liga a mira\nD-pad direita: troca o alvo\nD-pad esquerda e baixo: FOV\nSelect: check de time\nL2: pulo ao grudar\nB: alcance perto/longe"
+        return "Controle:\nD-pad cima: liga a mira\nD-pad direita: troca o alvo\nD-pad esquerda e baixo: FOV\nSelect: check de time\nL2: pulo ao grudar\nX: alcance perto/longe"
     end)
     local row = newRow(pg, 40)
     local b = mk("TextButton", {
@@ -839,7 +841,7 @@ track(UserInputService.InputBegan:Connect(function(input)
         locked = nil
     elseif k == Enum.KeyCode.ButtonL2 then
         cfg.AutoJump = not cfg.AutoJump
-    elseif k == Enum.KeyCode.ButtonB then
+    elseif k == Enum.KeyCode.ButtonX then
         cfg.AimRange = (cfg.AimRange == "far") and "near" or "far"
         locked = nil
     end
