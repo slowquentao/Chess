@@ -37,6 +37,9 @@ cfg.StretchOn = true -- tela esticada
 cfg.Stretch = 0.8 -- 1 = normal. menor = mais esticado
 cfg.FpsOn = true -- otimizador de fps: roda sozinho ao executar (trava 60 e limpa o mapa)
 cfg.FpsShow = true -- contador de fps sempre visivel
+cfg.GuardRule = true -- de policia, a mira so pega prisioneiro marcado
+cfg.Mark = "💢" -- simbolo vermelho em cima do prisioneiro
+cfg.AutoCard = true -- pega o cartao de acesso sozinho ao chegar perto dele
 cfg.NoSkin = true -- tira roupa, acessorios e rosto do seu personagem
 cfg.Status = "procurando doze"
 
@@ -660,6 +663,52 @@ track(UserInputService.InputBegan:Connect(function(input)
     pcall(refresh)
 end))
 
+-- ================= regra da policia =================
+local function teamHas(t: Team?, word: string): boolean
+    return t ~= nil and t.Name:lower():find(word, 1, true) ~= nil
+end
+
+local markCache = setmetatable({}, { __mode = "k" })
+
+local function isMark(o: Instance): boolean
+    return (o:IsA("TextLabel") or o:IsA("TextButton"))
+        and o.Visible
+        and o.Text:find(cfg.Mark, 1, true) ~= nil
+end
+
+local function scanMark(char: Model): boolean
+    -- 1) simbolo dentro do personagem
+    for _, o in ipairs(char:GetDescendants()) do
+        if isMark(o) then
+            local bb = o:FindFirstAncestorOfClass("BillboardGui")
+            if not bb or bb.Enabled then return true end
+        end
+    end
+    -- 2) simbolo no seu PlayerGui apontando para o personagem
+    local pg = lp:FindFirstChildOfClass("PlayerGui")
+    if pg then
+        for _, g in ipairs(pg:GetChildren()) do
+            if g:IsA("BillboardGui") and g.Enabled and g.Adornee
+                and g.Adornee:IsDescendantOf(char) then
+                for _, o in ipairs(g:GetDescendants()) do
+                    if isMark(o) then return true end
+                end
+            end
+        end
+    end
+    return false
+end
+
+-- confere a cada 0.25s por jogador, para nao pesar
+local function hasMark(plr: Player, char: Model): boolean
+    local now = os.clock()
+    local c = markCache[plr]
+    if c and now - c.t < 0.25 then return c.v end
+    local v = scanMark(char)
+    markCache[plr] = { t = now, v = v }
+    return v
+end
+
 -- ================= mira =================
 local function validTarget(plr: Player): (Model?, BasePart?)
     if plr == lp then return nil end
@@ -667,6 +716,10 @@ local function validTarget(plr: Player): (Model?, BasePart?)
     local char = plr.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not hum or hum.Health <= 0 then return nil end
+    if cfg.GuardRule and teamHas(lp.Team, "guard") then
+        if not teamHas(plr.Team, "inmate") then return nil end
+        if not hasMark(plr, char) then return nil end
+    end
     local part = getPart(char, cfg.Part)
     if not part then return nil end
     return char, part
@@ -936,5 +989,50 @@ end
 
 hookChar(lp.Character)
 track(lp.CharacterAdded:Connect(hookChar))
+
+-- ================= cartao de acesso =================
+-- chegou perto do cartao, ele vai pro inventario sem clicar
+local CARD_RANGE = 8
+local cardBusy = false
+
+-- so vale para prisioneiro (Inmates) e criminoso (Criminals)
+local function cardTeam(): boolean
+    local t = lp.Team
+    if not t then return false end
+    local n = t.Name:lower()
+    return n:find("inmate") ~= nil or n:find("criminal") ~= nil
+end
+
+local function owns(name: string)
+    return (lp.Backpack and lp.Backpack:FindFirstChild(name))
+        or (lp.Character and lp.Character:FindFirstChild(name))
+end
+
+task.spawn(function()
+    while alive do
+        task.wait(0.25)
+        local root = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+        if cfg.AutoCard and root and not cardBusy and cardTeam() then
+            local items = workspace:FindFirstChild("Prison_ITEMS")
+            local giver = items and items:FindFirstChild("giver")
+            local remote = workspace:FindFirstChild("Remote")
+            local handler = remote and remote:FindFirstChild("ItemHandler")
+            if giver and handler then
+                for _, m in ipairs(giver:GetChildren()) do
+                    local pick = m:FindFirstChild("ITEMPICKUP")
+                    if pick and pick:IsA("BasePart") and m.Name:lower():find("key")
+                        and (pick.Position - root.Position).Magnitude <= CARD_RANGE
+                        and not owns(m.Name) then
+                        cardBusy = true
+                        pcall(function() handler:InvokeServer(pick) end)
+                        task.wait(2)
+                        cardBusy = false
+                        break
+                    end
+                end
+            end
+        end
+    end
+end)
 
 refresh()
