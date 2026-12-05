@@ -33,9 +33,8 @@ cfg.JumpDelay = 0 -- segundos entre um pulo e outro. 0 = normal, sem espera
 cfg.Stretch = cfg.Stretch == true
 cfg.AutoFire = cfg.AutoFire == true
 cfg.Legit = cfg.Legit == true
-cfg.AimNear = cfg.AimNear or 2 -- studs acima da cabeca quando o alcance e perto
-cfg.AimFar = cfg.AimFar or 20 -- studs acima da cabeca quando o alcance e longe
-cfg.AimRange = cfg.AimRange or "far" -- "near" ou "far"
+cfg.Silent = cfg.Silent == true -- tiro vai no alvo sem a camera mexer
+cfg.HitChance = cfg.HitChance or 80 -- % de tiros que vao certos no modo silent
 cfg.RoleRules = cfg.RoleRules ~= false -- criminoso ignora presos. policia so mira preso armado
 cfg.FireDelay = cfg.FireDelay or 0.1 -- segundos entre tiros (armas de tiro unico)
 cfg.FireHold = cfg.FireHold == true -- forca segurar o gatilho em qualquer arma
@@ -53,7 +52,7 @@ local HttpService = svc("HttpService")
 local SAVE_FILE = "MilkHub_PrisonLife.json"
 local SAVE_KEYS = {
     "Part", "Fov", "Smooth", "LockMul", "TeamCheck", "WallCheck", "AutoJump", "JumpDelay",
-    "Legit", "AimRange", "AimNear", "AimFar", "RoleRules", "Esp", "Stretch", "StretchAmt", "AutoFire", "FireDelay", "FireHold", "FireClick",
+    "Legit", "Silent", "HitChance", "RoleRules", "Esp", "Stretch", "StretchAmt", "AutoFire", "FireDelay", "FireHold", "FireClick",
     "SpreadMul", "SprintSpeed",
 }
 local lastSaved = ""
@@ -68,9 +67,6 @@ if isfile and readfile and isfile(SAVE_FILE) then
         end
         if cfg.Part ~= "Head" and cfg.Part ~= "Torso" and cfg.Part ~= "Feet" then
             cfg.Part = "Head"
-        end
-        if cfg.AimRange ~= "near" and cfg.AimRange ~= "far" then
-            cfg.AimRange = "far"
         end
     end
 end
@@ -507,6 +503,8 @@ end
 do
     local pg = pages["Mira"]
     toggleRow(pg, "Mira", "Active", function() locked = nil end)
+    toggleRow(pg, "Silent (câmera parada)", "Silent", function() locked = nil end)
+    stepRow(pg, "Chance de acerto", function() return cfg.HitChance end, function(v) cfg.HitChance = v end, 40, 100, 5, function(v) return v .. "%" end)
     toggleRow(pg, "Modo legit", "Legit", function()
         if cfg.Legit then
             -- preset: mira suave e curta. nao mexe em alvo, altura nem pulo
@@ -526,48 +524,6 @@ do
     toggleRow(pg, "Tiro por clique do executor", "FireClick")
     segRow(pg, "Alvo")
     stepRow(pg, "FOV", function() return cfg.Fov end, function(v) cfg.Fov = v end, 1, 10, 1)
-    do
-        local row = newRow(pg)
-        rowLabel(row, "Alcance da mira")
-        local nearB = mk("TextButton", {
-            Size = UDim2.fromOffset(62, 24),
-            Position = UDim2.new(1, -136, 0.5, -12),
-            BackgroundColor3 = BTN,
-            Text = "Perto",
-            TextColor3 = TEXT,
-            Font = Enum.Font.GothamMedium,
-            TextSize = 12,
-            AutoButtonColor = false,
-        }, row)
-        local farB = mk("TextButton", {
-            Size = UDim2.fromOffset(62, 24),
-            Position = UDim2.new(1, -70, 0.5, -12),
-            BackgroundColor3 = BTN,
-            Text = "Longe",
-            TextColor3 = TEXT,
-            Font = Enum.Font.GothamMedium,
-            TextSize = 12,
-            AutoButtonColor = false,
-        }, row)
-        corner(nearB, 6)
-        corner(farB, 6)
-        track(nearB.Activated:Connect(function()
-            cfg.AimRange = "near"
-            locked = nil
-            refresh()
-        end))
-        track(farB.Activated:Connect(function()
-            cfg.AimRange = "far"
-            locked = nil
-            refresh()
-        end))
-        table.insert(updaters, function()
-            nearB.BackgroundColor3 = (cfg.AimRange == "near") and PURPLE or BTN
-            farB.BackgroundColor3 = (cfg.AimRange == "far") and PURPLE or BTN
-        end)
-    end
-    stepRow(pg, "Altura perto", function() return cfg.AimNear end, function(v) cfg.AimNear = v end, 0, 30, 0.5)
-    stepRow(pg, "Altura longe", function() return cfg.AimFar end, function(v) cfg.AimFar = v end, 0, 60, 1)
     stepRow(pg, "Suavidade", function() return cfg.Smooth end, function(v) cfg.Smooth = v end, 1, 10, 1)
 end
 
@@ -616,8 +572,8 @@ end
 -- pagina: configuracoes
 do
     local pg = pages["Configurações"]
-    textRow(pg, 144, function()
-        return "Controle:\nD-pad cima: liga a mira\nD-pad direita: troca o alvo\nD-pad esquerda e baixo: FOV\nSelect: check de time\nL2: pulo ao grudar\nX: alcance perto/longe"
+    textRow(pg, 128, function()
+        return "Controle:\nD-pad cima: liga a mira\nD-pad direita: troca o alvo\nD-pad esquerda e baixo: FOV\nSelect: check de time\nL2: pulo ao grudar"
     end)
     local row = newRow(pg, 40)
     local b = mk("TextButton", {
@@ -693,12 +649,11 @@ refresh = function()
     circle.Size = UDim2.fromOffset(r * 2, r * 2)
     circleStroke.Color = cfg.Active and Color3.fromRGB(80, 220, 120) or Color3.new(1, 1, 1)
     info.Text = string.format(
-        "mira %s | %s | fov %d | pulo %s | alcance %s | %s",
+        "mira %s | %s | fov %d | pulo %s | %s",
         onoff(cfg.Active),
         NAMES[cfg.Part],
         cfg.Fov,
         onoff(cfg.AutoJump),
-        cfg.AimRange == "far" and "longe" or "perto",
         cfg.Status
     )
     for _, u in ipairs(updaters) do pcall(u) end
@@ -841,9 +796,6 @@ track(UserInputService.InputBegan:Connect(function(input)
         locked = nil
     elseif k == Enum.KeyCode.ButtonL2 then
         cfg.AutoJump = not cfg.AutoJump
-    elseif k == Enum.KeyCode.ButtonX then
-        cfg.AimRange = (cfg.AimRange == "far") and "near" or "far"
-        locked = nil
     end
     pcall(refresh)
 end))
@@ -893,16 +845,18 @@ end
 -- modo legit: tremida leve na mira e tempo de reacao ao achar alvo
 local jitter = Vector3.new()
 local nextJitter = 0
+local missOffset = Vector3.new()
+local nextMiss = 0
 local reactUntil = 0
 
--- ponto de mira: no alvo Cabeca sobe um pouco acima do centro dela
+-- ponto de mira: centro da parte escolhida
 local function aimPos(part: BasePart): Vector3
     local p = part.Position
-    if cfg.Part == "Head" then
-        p += Vector3.new(0, cfg.AimRange == "far" and cfg.AimFar or cfg.AimNear, 0)
-    end
     if cfg.Legit then
         p += jitter
+    end
+    if cfg.Silent then
+        p += missOffset
     end
     return p
 end
@@ -956,6 +910,18 @@ local function aimAt(cam: Camera, part: BasePart)
     local ap = aimPoint(cam)
     local ray = cam:ViewportPointToRay(ap.X, ap.Y)
     local from = ray.Direction.Unit
+    if cfg.Stretch then
+        -- tela esticada: o jogo enxerga a vertical do ponto de mira encolhida,
+        -- entao corrige a direcao pra o tiro cair no ponto certo (peito)
+        local sa = math.clamp(cfg.StretchAmt, 0.3, 1)
+        local look, up, right = cam.CFrame.LookVector, cam.CFrame.UpVector, cam.CFrame.RightVector
+        local d = from:Dot(look)
+        if d > 1e-3 then
+            local kx = from:Dot(right) / d
+            local ky = from:Dot(up) / d
+            from = (look + right * kx + up * (ky * sa)).Unit
+        end
+    end
     local to = (aimPos(part) - cam.CFrame.Position).Unit
     local dot = math.clamp(from:Dot(to), -1, 1)
     local axis = from:Cross(to)
@@ -1079,6 +1045,24 @@ RunService:BindToRenderStep(STEP_NAME, Enum.RenderPriority.Camera.Value + 1, fun
 
     local target = pickTarget(cam)
 
+    if cfg.Silent then
+        -- erra de proposito alguns tiros pra nao ficar perfeito
+        local now = os.clock()
+        if now >= nextMiss then
+            if math.random() * 100 > cfg.HitChance then
+                local dir = Vector3.new(math.random() - 0.5, math.random() - 0.5, math.random() - 0.5)
+                if dir.Magnitude > 0.01 then
+                    missOffset = dir.Unit * (2 + math.random() * 2)
+                else
+                    missOffset = Vector3.new()
+                end
+            else
+                missOffset = Vector3.new()
+            end
+            nextMiss = now + 0.3 + math.random() * 0.3
+        end
+    end
+
     if cfg.Legit then
         local now = os.clock()
         if now >= nextJitter then
@@ -1106,7 +1090,7 @@ RunService:BindToRenderStep(STEP_NAME, Enum.RenderPriority.Camera.Value + 1, fun
     locked = target
     spoofPart = target
     if target then
-        aimAt(cam, target)
+        if not cfg.Silent then aimAt(cam, target) end
         if cfg.AutoFire then doFire() else stopFire() end
     else
         stopFire()
