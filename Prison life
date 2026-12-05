@@ -37,11 +37,37 @@ cfg.StretchOn = true -- tela esticada
 cfg.Stretch = 0.8 -- 1 = normal. menor = mais esticado
 cfg.FpsOn = true -- otimizador de fps: roda sozinho ao executar (trava 60 e limpa o mapa)
 cfg.FpsShow = true -- contador de fps sempre visivel
+cfg.Silent = cfg.Silent ~= false -- camera parada: o tiro vai no alvo sem mexer a tela
+cfg.SilentHeight = 0 -- studs acima da parte do alvo no silent. 0 = em cima dela
+cfg.Legit = cfg.Legit == true -- modo legit: mira humana, sem nada que chame atencao
 cfg.GuardRule = true -- de policia, a mira so pega prisioneiro marcado
 cfg.Mark = "💢" -- simbolo vermelho em cima do prisioneiro
 cfg.AutoCard = true -- pega o cartao de acesso sozinho ao chegar perto dele
 cfg.NoSkin = true -- tira roupa, acessorios e rosto do seu personagem
 cfg.Status = "procurando doze"
+
+-- valores efetivos: no modo legit, tudo que chama atencao e limitado
+local function effFov(): number
+    return cfg.Legit and math.min(cfg.Fov, 3) or cfg.Fov
+end
+local function effWall(): boolean
+    return cfg.Legit or cfg.WallCheck
+end
+local function effJump(): boolean
+    return cfg.AutoJump and not cfg.Legit
+end
+local function effSilent(): boolean
+    return cfg.Silent and not cfg.Legit
+end
+local function effHeight(): number
+    return cfg.Legit and 0 or cfg.AimHeight
+end
+local function effSpread(): number
+    return cfg.Legit and 1 or cfg.SpreadMul
+end
+local function effSprint(): number
+    return cfg.Legit and math.min(cfg.SprintSpeed, 20) or cfg.SprintSpeed
+end
 
 local alive = true
 local connections = {}
@@ -50,6 +76,8 @@ local scan
 local refresh
 local optimize
 local fpsLabel
+local silentTarget: BasePart? = nil
+local lastJump = 0
 local function track(c) table.insert(connections, c) return c end
 
 local function cleanup()
@@ -64,7 +92,7 @@ local function cleanup()
     local capf = setfpscap or set_fps_cap
     if capf then pcall(capf, 0) end
     local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
-    if hum and hum.WalkSpeed == cfg.SprintSpeed then hum.WalkSpeed = 16 end
+    if hum and hum.WalkSpeed == effSprint() then hum.WalkSpeed = 16 end
     if scan then pcall(scan, 1) end
     if cfg.Gui then pcall(function() cfg.Gui:Destroy() end) end
 end
@@ -462,9 +490,15 @@ end
 do
     local pg = pages["Mira"]
     toggleRow(pg, "Mira", "Active", function() locked = nil end)
+    toggleRow(pg, "Modo legit", "Legit", function()
+        locked = nil
+        silentTarget = nil
+        if scan then pcall(scan) end
+    end)
     toggleRow(pg, "Check de time", "TeamCheck", function() locked = nil end)
     toggleRow(pg, "Check de parede", "WallCheck", function() locked = nil end)
     toggleRow(pg, "Pular ao grudar", "AutoJump")
+    toggleRow(pg, "Silent (câmera parada)", "Silent", function() silentTarget = nil end)
     segRow(pg, "Alvo")
     stepRow(pg, "FOV", function() return cfg.Fov end, function(v) cfg.Fov = v end, 1, 10, 1)
 end
@@ -499,7 +533,7 @@ end
 do
     local pg = pages["Configurações"]
     textRow(pg, 128, function()
-        return "Controle:\nD-pad cima: liga a mira\nD-pad direita: troca o alvo\nD-pad esquerda e baixo: FOV\nSelect: check de time\nL2: pulo ao grudar"
+        return "Controle:\nD-pad cima: liga a mira\nD-pad direita: troca o alvo\nD-pad esquerda e baixo: FOV\nL2: pulo ao grudar"
     end)
     local row = newRow(pg, 40)
     local b = mk("TextButton", {
@@ -571,17 +605,18 @@ local function onoff(v: boolean): string
 end
 
 refresh = function()
-    local r = radius(cfg.Fov)
+    local r = radius(effFov())
     circle.Size = UDim2.fromOffset(r * 2, r * 2)
     circleStroke.Color = cfg.Active and Color3.fromRGB(80, 220, 120) or Color3.new(1, 1, 1)
     info.Text = string.format(
-        "mira %s | %s | fov %d | time %s | parede %s | pulo %s | %s",
+        "mira %s | legit %s | %s | fov %d | time %s | parede %s | pulo %s | %s",
         onoff(cfg.Active),
+        onoff(cfg.Legit),
         NAMES[cfg.Part],
-        cfg.Fov,
+        effFov(),
         onoff(cfg.TeamCheck),
-        onoff(cfg.WallCheck),
-        onoff(cfg.AutoJump),
+        onoff(effWall()),
+        onoff(effJump()),
         cfg.Status
     )
     for _, u in ipairs(updaters) do pcall(u) end
@@ -609,7 +644,7 @@ local function getModule()
 end
 
 scan = function(mul: number?)
-    local m = mul or cfg.SpreadMul
+    local m = mul or effSpread()
     local n = 0
 
     local mod = getModule()
@@ -654,9 +689,6 @@ track(UserInputService.InputBegan:Connect(function(input)
         cfg.Fov = math.min(10, cfg.Fov + 1)
     elseif k == Enum.KeyCode.DPadDown then
         cfg.Fov = math.max(1, cfg.Fov - 1)
-    elseif k == Enum.KeyCode.ButtonSelect then
-        cfg.TeamCheck = not cfg.TeamCheck
-        locked = nil
     elseif k == Enum.KeyCode.ButtonL2 then
         cfg.AutoJump = not cfg.AutoJump
     end
@@ -726,7 +758,7 @@ local function validTarget(plr: Player): (Model?, BasePart?)
 end
 
 local function visible(cam: Camera, part: BasePart, char: Model): boolean
-    if not cfg.WallCheck then return true end
+    if not effWall() then return true end
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
     params.FilterDescendantsInstances = { lp.Character, char }
@@ -735,13 +767,13 @@ local function visible(cam: Camera, part: BasePart, char: Model): boolean
 end
 
 local function screenDist(cam: Camera, part: BasePart): number?
-    local pos, onScreen = cam:WorldToViewportPoint(part.Position + Vector3.new(0, cfg.AimHeight, 0))
+    local pos, onScreen = cam:WorldToViewportPoint(part.Position + Vector3.new(0, effHeight(), 0))
     if not onScreen or pos.Z <= 0 then return nil end
     return (Vector2.new(pos.X, pos.Y) - aimPoint(cam)).Magnitude
 end
 
 local function pickTarget(cam: Camera): BasePart?
-    local r = radius(cfg.Fov)
+    local r = radius(effFov())
 
     -- mantem o alvo travado enquanto estiver dentro da folga
     if locked and locked.Parent then
@@ -770,38 +802,93 @@ local function pickTarget(cam: Camera): BasePart?
     return best
 end
 
-local function aimAt(cam: Camera, part: BasePart)
+-- jitter e reacao humana do modo legit
+local noise = Vector3.zero
+local noiseAt = 0
+local reactUntil = 0
+
+local function aimAt(cam: Camera, part: BasePart, alpha: number?)
     local ap = aimPoint(cam)
     local ray = cam:ViewportPointToRay(ap.X, ap.Y)
     local from = ray.Direction.Unit
-    local target = part.Position + Vector3.new(0, cfg.AimHeight, 0)
+    local target = part.Position + Vector3.new(0, effHeight(), 0)
+    if cfg.Legit then target += noise end
     local to = (target - cam.CFrame.Position).Unit
     local dot = math.clamp(from:Dot(to), -1, 1)
     local axis = from:Cross(to)
     if axis.Magnitude < 1e-5 then return end
-    local delta = CFrame.fromAxisAngle(axis.Unit, math.acos(dot))
+    local ang = math.acos(dot)
+    if alpha then ang *= alpha end -- legit: gira so uma fatia por quadro
+    local delta = CFrame.fromAxisAngle(axis.Unit, ang)
     local pos = cam.CFrame.Position
     local rot = cam.CFrame - pos
     cam.CFrame = CFrame.new(pos) * delta * rot
 end
 
-RunService:BindToRenderStep(STEP_NAME, Enum.RenderPriority.Camera.Value + 1, function()
+-- ================= silent =================
+-- o jogo pega o raio do ponto de mira na camera. aqui o raio vai pro alvo,
+-- e a camera nao se mexe
+local silentHooked = false
+if hookmetamethod and getnamecallmethod and checkcaller then
+    local old
+    local function handler(self, ...)
+        local m = getnamecallmethod()
+        if alive and silentTarget and cfg.Silent
+            and (m == "ViewportPointToRay" or m == "ScreenPointToRay")
+            and self == workspace.CurrentCamera and not checkcaller() then
+            local from = self.CFrame.Position
+            local to = silentTarget.Position + Vector3.new(0, cfg.SilentHeight, 0)
+            return Ray.new(from, (to - from).Unit)
+        end
+        return old(self, ...)
+    end
+    local ok = pcall(function()
+        old = hookmetamethod(game, "__namecall", newcclosure and newcclosure(handler) or handler)
+    end)
+    silentHooked = ok and old ~= nil
+end
+
+RunService:BindToRenderStep(STEP_NAME, Enum.RenderPriority.Camera.Value + 1, function(dt: number)
     if not alive or not cfg.Active then
         locked = nil
+        silentTarget = nil
         return
     end
     local cam = workspace.CurrentCamera
     if not cam then return end
 
+    local now = os.clock()
+    if now >= noiseAt then
+        noiseAt = now + 0.25
+        noise = Vector3.new(math.random() - 0.5, math.random() - 0.5, math.random() - 0.5) * 0.8
+    end
+
     local target = pickTarget(cam)
-    if target and target ~= locked and cfg.AutoJump then
-        local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
-        if hum and hum.FloorMaterial ~= Enum.Material.Air then
-            hum.Jump = true
+    if target and target ~= locked then
+        -- legit: demora um pouco para reagir ao alvo novo
+        reactUntil = cfg.Legit and (now + 0.15 + math.random() * 0.15) or 0
+        if effJump() and now - lastJump > 1.5 then
+            local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+            if hum and hum.FloorMaterial ~= Enum.Material.Air then
+                hum.Jump = true
+                lastJump = now
+            end
         end
     end
     locked = target
-    if target then aimAt(cam, target) end
+
+    if target and effSilent() and silentHooked then
+        silentTarget = target
+    else
+        silentTarget = nil
+        local armed = not cfg.Legit
+            or (lp.Character ~= nil and lp.Character:FindFirstChildOfClass("Tool") ~= nil)
+        if target and armed and now >= reactUntil then
+            local alpha = nil
+            if cfg.Legit then alpha = math.clamp(1 - math.exp(-dt * 9), 0, 0.5) end
+            aimAt(cam, target, alpha)
+        end
+    end
 end)
 
 -- ================= sprint automatico =================
@@ -810,7 +897,7 @@ RunService:BindToRenderStep(SPRINT_STEP, Enum.RenderPriority.Character.Value + 1
     local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
     if not hum or hum.Health <= 0 then return end
     if hum.MoveDirection.Magnitude > 0 and hum.WalkSpeed >= cfg.MinSpeed then
-        hum.WalkSpeed = cfg.SprintSpeed
+        hum.WalkSpeed = effSprint()
     end
 end)
 
