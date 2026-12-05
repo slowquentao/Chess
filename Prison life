@@ -40,6 +40,7 @@ cfg.FireDelay = cfg.FireDelay or 0.1 -- segundos entre tiros (armas de tiro unic
 cfg.FireHold = cfg.FireHold == true -- forca segurar o gatilho em qualquer arma
 cfg.FireClick = cfg.FireClick == true -- usa o clique do executor em vez de Tool:Activate
 cfg.StretchAmt = cfg.StretchAmt or 0.7 -- 1 = normal, menor = mais esticado
+cfg.StretchFix = cfg.StretchFix or 3 -- correcao da mira na tela esticada. maior = mira mais alta
 cfg.Esp = cfg.Esp == true
 cfg.Active = false
 cfg.SpreadMul = 4 -- 1 = normal
@@ -52,7 +53,7 @@ local HttpService = svc("HttpService")
 local SAVE_FILE = "MilkHub_PrisonLife.json"
 local SAVE_KEYS = {
     "Part", "Fov", "Smooth", "LockMul", "TeamCheck", "WallCheck", "AutoJump", "JumpDelay",
-    "Legit", "Silent", "HitChance", "RoleRules", "Esp", "Stretch", "StretchAmt", "AutoFire", "FireDelay", "FireHold", "FireClick",
+    "Legit", "Silent", "HitChance", "RoleRules", "Esp", "Stretch", "StretchAmt", "StretchFix", "AutoFire", "FireDelay", "FireHold", "FireClick",
     "SpreadMul", "SprintSpeed",
 }
 local lastSaved = ""
@@ -564,6 +565,9 @@ do
     stepRow(pg, "Esticar", function() return cfg.StretchAmt end, function(v)
         cfg.StretchAmt = v
     end, 0.4, 1, 0.05, function(v) return tostring(v) end)
+    stepRow(pg, "Correção da mira", function() return cfg.StretchFix end, function(v)
+        cfg.StretchFix = v
+    end, 0, 8, 0.5)
     textRow(pg, 44, function()
         return "Sprint automático sempre ligado. Deitado ou agachado ele não mexe."
     end)
@@ -913,7 +917,7 @@ local function aimAt(cam: Camera, part: BasePart)
     if cfg.Stretch then
         -- tela esticada: o jogo enxerga a vertical do ponto de mira encolhida,
         -- entao corrige a direcao pra o tiro cair no ponto certo (peito)
-        local sa = math.clamp(cfg.StretchAmt, 0.3, 1)
+        local sa = math.max(-1, 1 - (1 - math.clamp(cfg.StretchAmt, 0.3, 1)) * cfg.StretchFix)
         local look, up, right = cam.CFrame.LookVector, cam.CFrame.UpVector, cam.CFrame.RightVector
         local d = from:Dot(look)
         if d > 1e-3 then
