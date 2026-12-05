@@ -37,6 +37,7 @@ cfg.StretchOn = true -- tela esticada
 cfg.Stretch = 0.8 -- 1 = normal. menor = mais esticado
 cfg.FpsOn = true -- otimizador de fps: roda sozinho ao executar (trava 60 e limpa o mapa)
 cfg.FpsShow = true -- contador de fps sempre visivel
+cfg.NoSkin = true -- tira roupa, acessorios e rosto do seu personagem
 cfg.Status = "procurando doze"
 
 local alive = true
@@ -884,7 +885,8 @@ optimize()
 fpsLabel = mk("TextLabel", {
     Name = "Fps",
     Size = UDim2.fromOffset(84, 22),
-    Position = UDim2.new(1, -96, 0, 8),
+    AnchorPoint = Vector2.new(1, 0.5),
+    Position = UDim2.new(1, -8, 0.5, 0), -- lado direito, no meio. mude o 0.5 para subir ou descer
     BackgroundColor3 = Color3.new(0, 0, 0),
     BackgroundTransparency = 0.4,
     Text = "FPS --",
@@ -910,5 +912,29 @@ do
         end
     end))
 end
+
+-- ================= sem skin =================
+local function killSkin(o: Instance)
+    if not cfg.NoSkin then return end
+    pcall(function()
+        if o:IsA("Accessory") or o:IsA("Shirt") or o:IsA("Pants")
+            or o:IsA("ShirtGraphic") or o:IsA("CharacterMesh")
+            or (o:IsA("Decal") and o.Name == "face") then
+            o:Destroy()
+        end
+    end)
+end
+
+local function hookChar(char: Model?)
+    if not char then return end
+    for _, o in ipairs(char:GetDescendants()) do killSkin(o) end
+    -- roupa carrega depois do spawn
+    track(char.DescendantAdded:Connect(function(o)
+        task.defer(killSkin, o)
+    end))
+end
+
+hookChar(lp.Character)
+track(lp.CharacterAdded:Connect(hookChar))
 
 refresh()
