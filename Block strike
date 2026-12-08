@@ -17,7 +17,9 @@ local defaults = {
     StripAccessories = true,
     RefreshRate = 0.2,
     Grace = 0.6,
-    Debug = false,
+    LastKnownTime = 3, -- segundos mostrando a ultima posicao (caixa fraca) se o inimigo sumir do streaming
+    ForceStreaming = true, -- tenta ampliar o raio de streaming (o servidor pode ignorar)
+    Debug = false, -- true: imprime diagnostico no console (F9) a cada 3s
 }
 
 local cfg = getgenv().MilkAll or {}
@@ -57,6 +59,20 @@ local friendCache = {}
 local knownTags = {}
 local manualActive = false
 local enemiesFound, hiddenCount = 0, 0
+local running = true
+
+if cfg.ForceStreaming then
+    pcall(function()
+        if Workspace.StreamingEnabled then
+            if sethiddenproperty then
+                pcall(sethiddenproperty, Workspace, "StreamingTargetRadius", 2048)
+            end
+            pcall(function()
+                Workspace.StreamingTargetRadius = 2048
+            end)
+        end
+    end)
+end
 
 -- ============ gui ============
 
@@ -128,7 +144,7 @@ local function readAttr(inst: Instance?, key: string): any
     return nil
 end
 
-local function makeBox(): Frame
+local function makeBox()
     local box = Instance.new("Frame")
     box.BackgroundTransparency = 1
     box.BorderSizePixel = 0
@@ -138,7 +154,7 @@ local function makeBox(): Frame
     stroke.Thickness = cfg.Thickness
     stroke.Parent = box
     box.Parent = gui
-    return box
+    return box, stroke
 end
 
 local function removeEntry(player: Player)
@@ -362,6 +378,15 @@ table.insert(connections, Players.PlayerRemoving:Connect(removeEntry))
 
 local function debugDump()
     print("[milk] ---- debug ----")
+    pcall(function()
+        print(string.format(
+            "[milk] streaming=%s target=%s min=%s",
+            tostring(Workspace.StreamingEnabled),
+            tostring(Workspace.StreamingTargetRadius),
+            tostring(Workspace.StreamingMinRadius)
+        ))
+    end)
+    local camera = Workspace.CurrentCamera
     for _, player in ipairs(Players:GetPlayers()) do
         local char, state = resolve(player)
         local pa, ca = {}, {}
@@ -374,13 +399,22 @@ local function debugDump()
             end
         end
         local tag = teamTag(player, char)
+        local dist, kids = "n/a", 0
+        if char then
+            kids = #char:GetChildren()
+            local r = getRoot(char)
+            if r and camera then
+                dist = tostring(math.floor((r.Position - camera.CFrame.Position).Magnitude))
+            end
+        end
         print(string.format(
-            "[milk] %s | team=%s | tag=%s | side=%s | state=%s | parent=%s | pattrs{%s} | cattrs{%s}",
+            "[milk] %s | tag=%s | side=%s | state=%s | dist=%s | kids=%d | parent=%s | pattrs{%s} | cattrs{%s}",
             player.Name,
-            tostring(player.Team),
             tostring(tag),
             tostring(sideOf(tag)),
             tostring(state),
+            dist,
+            kids,
             char and char.Parent and char.Parent.Name or "nil",
             table.concat(pa, ","),
             table.concat(ca, ",")
@@ -389,7 +423,12 @@ local function debugDump()
 end
 
 if cfg.Debug then
-    task.spawn(debugDump)
+    task.spawn(function()
+        while running do
+            pcall(debugDump)
+            task.wait(3)
+        end
+    end)
 end
 
 -- ============ esp: refresh lento ============
@@ -425,7 +464,8 @@ refreshEntries = function()
         if player ~= LocalPlayer then
             local e = entries[player]
             if not e then
-                e = { box = makeBox(), active = false, legs = {}, lastGood = 0 }
+                local box, stroke = makeBox()
+                e = { box = box, stroke = stroke, active = false, ghost = false, legs = {}, lastGood = 0 }
                 entries[player] = e
             end
 
@@ -445,15 +485,25 @@ refreshEntries = function()
 
             if not show then
                 e.active = false
+                e.ghost = false
                 hidden += 1
             elseif state == "alive" then
                 bindParts(e, char)
                 e.active = true
+                e.ghost = false
                 e.lastGood = now
             elseif state == "dead" then
                 e.active = false
+                e.ghost = false
+                e.lastPos = nil
             elseif e.active and now - e.lastGood > cfg.Grace then
-                e.active = false
+                -- sem partes carregadas (streaming): segura a ultima posicao por um tempo
+                if e.lastPos and now - e.lastGood <= cfg.LastKnownTime then
+                    e.ghost = true
+                else
+                    e.active = false
+                    e.ghost = false
+                end
             end
 
             if e.active then
@@ -472,41 +522,50 @@ end
 -- ============ esp: frame (so projecao) ============
 
 local function project(e, camera: Camera)
-    local char = e.char
-    if not (char and char.Parent) then
-        return nil
-    end
+    local center, topY, bottomY
 
-    local anchor, root = e.anchor, e.root
-    if not (anchor and anchor.Parent and root and root.Parent) then
-        bindParts(e, char)
-        anchor, root = e.anchor, e.root
-        if not (anchor and anchor.Parent and root and root.Parent) then
+    if e.ghost then
+        local p = e.lastPos
+        if not p then
             return nil
         end
-    end
-
-    local center = anchor.Position
-    local head = e.head
-    local topY
-    if head and head.Parent then
-        topY = head.Position.Y + head.Size.Y / 2
+        center, topY, bottomY = p, p.Y + 2.5, p.Y - 3
     else
-        topY = center.Y + 2.5
-    end
+        local char = e.char
+        if not (char and char.Parent) then
+            return nil
+        end
 
-    local bottomY
-    local legs = e.legs
-    for i = 1, #legs do
-        local p = legs[i]
-        if p.Parent then
-            local y = p.Position.Y - p.Size.Y / 2
-            if not bottomY or y < bottomY then
-                bottomY = y
+        local anchor, root = e.anchor, e.root
+        if not (anchor and anchor.Parent and root and root.Parent) then
+            bindParts(e, char)
+            anchor, root = e.anchor, e.root
+            if not (anchor and anchor.Parent and root and root.Parent) then
+                return nil
             end
         end
+
+        center = anchor.Position
+        local head = e.head
+        if head and head.Parent then
+            topY = head.Position.Y + head.Size.Y / 2
+        else
+            topY = center.Y + 2.5
+        end
+
+        local legs = e.legs
+        for i = 1, #legs do
+            local p = legs[i]
+            if p.Parent then
+                local y = p.Position.Y - p.Size.Y / 2
+                if not bottomY or y < bottomY then
+                    bottomY = y
+                end
+            end
+        end
+        bottomY = bottomY or (root.Position.Y - 3)
+        e.lastPos = center
     end
-    bottomY = bottomY or (root.Position.Y - 3)
 
     local top = camera:WorldToViewportPoint(Vector3.new(center.X, topY, center.Z))
     local bottom = camera:WorldToViewportPoint(Vector3.new(center.X, bottomY, center.Z))
@@ -550,6 +609,7 @@ local function onFrame(dt: number)
                 if ok and x then
                     box.Position = UDim2.fromOffset(x, y)
                     box.Size = UDim2.fromOffset(w, h)
+                    e.stroke.Transparency = e.ghost and 0.6 or 0
                     box.Visible = true
                 else
                     box.Visible = false
@@ -574,6 +634,7 @@ RunService:BindToRenderStep("MilkEsp", Enum.RenderPriority.Last.Value, onFrame)
 -- ============ cleanup ============
 
 getgenv().MilkEspCleanup = function()
+    running = false
     pcall(function()
         RunService:UnbindFromRenderStep("MilkEsp")
     end)
@@ -595,7 +656,8 @@ end
 local defaults = {
     FpsCap = 60,
     KillHighlights = true,
-    BatchSize = 120,
+    Aggressive = true, -- true: esconde parte decorativa, some com explosao, alivia fisica
+    BatchSize = 150,
 }
 
 local cfg = getgenv().MilkAll or {}
@@ -673,6 +735,10 @@ local function keepName(inst: Instance?): boolean
         or string.find(n, "bomb", 1, true) ~= nil
         or string.find(n, "c4", 1, true) ~= nil
         or string.find(n, "grenade", 1, true) ~= nil
+        or string.find(n, "weapon", 1, true) ~= nil
+        or string.find(n, "knife", 1, true) ~= nil
+        or string.find(n, "drop", 1, true) ~= nil
+        or string.find(n, "pickup", 1, true) ~= nil
 end
 
 -- ============ otimizador ============
@@ -732,6 +798,17 @@ local function optimizeInner(inst: Instance)
         if inst.Reflectance ~= 0 then
             inst.Reflectance = 0
         end
+        -- parte puramente decorativa (sem colisao, sem consulta, sem toque): invisivel
+        if cfg.Aggressive
+            and inst.Transparency < 1
+            and not inst.CanCollide
+            and not inst.CanQuery
+            and not inst.CanTouch
+            and not keepName(inst)
+            and not keepName(inst.Parent)
+        then
+            inst.Transparency = 1
+        end
         if class == "MeshPart" then
             inst.RenderFidelity = PERF
             if inst.TextureID ~= "" then
@@ -748,6 +825,8 @@ local function optimizeInner(inst: Instance)
         if not keepName(inst) and not keepName(inst.Parent) then
             inst.Enabled = false
         end
+    elseif class == "Explosion" and cfg.Aggressive then
+        inst.Visible = false
     end
 end
 
@@ -814,6 +893,22 @@ safe("terrain", function()
     end
 end)
 
+safe("physics", function()
+    local ph = settings().Physics
+    ph.AllowSleep = true
+    pcall(function()
+        ph.PhysicsEnvironmentalThrottle = Enum.EnviromentalPhysicsThrottle.Always
+    end)
+end)
+
+safe("materials", function()
+    svc("MaterialService").Use2022Materials = false
+end)
+
+safe("quality", function()
+    UserSettings():GetService("UserGameSettings").SavedQualityLevel = Enum.SavedQualitySetting.QualityLevel1
+end)
+
 if setfpscap then
     pcall(setfpscap, cfg.FpsCap)
 end
@@ -852,6 +947,10 @@ table.insert(connections, Workspace.DescendantAdded:Connect(function(inst)
             if inst.Parent and not shouldKeepEffect(inst) and not isProtected(inst) then
                 pcall(inst.Destroy, inst)
             end
+        end)
+    elseif class == "Explosion" and cfg.Aggressive then
+        pcall(function()
+            inst.Visible = false
         end)
     elseif class == "Highlight" and cfg.KillHighlights then
         task.defer(function()
