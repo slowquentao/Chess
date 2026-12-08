@@ -1,5 +1,6 @@
--- MilkAll | parte 1: esp + contador + escolha de time
--- roda sozinho. config compartilhada em getgenv().MilkAll
+-- MilkAll | parte 1: base (config, gui, leitura de personagem e time)
+-- rode na ordem: parte 1, parte 2 (esp), parte 3 (otimizador), parte 4 (aimbot)
+-- config compartilhada em getgenv().MilkAll
 -- opcional, antes de executar: getgenv().MilkAll = { PlanterTeam = "NomeDoTime", DefuserTeam = "NomeDoTime" }
 
 local defaults = {
@@ -13,11 +14,11 @@ local defaults = {
     TeamMode = "AUTO", -- "AUTO" ou o nome do time (botao/tecla troca em jogo)
     CycleKey = Enum.KeyCode.RightControl,
     TeamCheck = true,
-    IgnoreRobloxFriends = true,
+    IgnoreRobloxFriends = false, -- true: esconde amigos do roblox (pode esconder inimigo que e seu amigo)
     StripAccessories = true,
     RefreshRate = 0.2,
     Grace = 0.6,
-    LastKnownTime = 20, -- segundos mostrando a ultima posicao (caixa fraca) se o inimigo sumir do streaming
+    LastKnownTime = 120, -- segundos mostrando a ultima posicao (caixa fraca) se o inimigo sumir do streaming
     HideDelay = 1.0, -- so esconde por time/amigo depois disso seguido (evita piscar)
     DeadDelay = 0.4, -- so esconde por morte depois disso seguido
     FriendTimeout = 2, -- se a checagem de amigo demorar, mostra mesmo assim
@@ -26,6 +27,12 @@ local defaults = {
 }
 
 local cfg = getgenv().MilkAll or {}
+-- config de versao antiga na mesma sessao: volta aos padroes novos
+if cfg._v ~= 7 and cfg.LastKnownTime ~= nil then
+    cfg.IgnoreRobloxFriends = nil
+    cfg.LastKnownTime = nil
+end
+cfg._v = 7
 for k, v in pairs(defaults) do
     if cfg[k] == nil then
         cfg[k] = v
@@ -44,6 +51,12 @@ end
 pcall(function()
     game:GetService("RunService"):UnbindFromRenderStep("MilkEsp")
 end)
+if getgenv().MilkCore then
+    getgenv().MilkCore.running = false
+    pcall(function()
+        getgenv().MilkCore.gui:Destroy()
+    end)
+end
 
 local function svc(name: string)
     local s = game:GetService(name)
@@ -52,19 +65,11 @@ end
 
 local Workspace = svc("Workspace")
 local Players = svc("Players")
-local RunService = svc("RunService")
-local UserInputService = svc("UserInputService")
-
 local LocalPlayer = Players.LocalPlayer
-local connections = {}
-local entries = {}
-local friendCache = {}
-local friendSince = {}
-local knownTags = {}
-local manualActive = false
-local enemiesFound, hiddenCount = 0, 0
-local cnt = { friend = 0, team = 0, dead = 0, none = 0 }
-local running = true
+
+-- estado compartilhado com a parte 2
+local M = { cfg = cfg, svc = svc, friendCache = {}, friendSince = {}, running = true }
+getgenv().MilkCore = M
 
 if cfg.ForceStreaming then
     pcall(function()
@@ -131,7 +136,9 @@ modeButton.TextColor3 = Color3.fromRGB(255, 255, 255)
 modeButton.Text = "ESP: AUTO (inimigos)"
 modeButton.Parent = gui
 
--- ============ esp: helpers ============
+M.gui, M.fpsLabel, M.modeButton = gui, fpsLabel, modeButton
+
+-- ============ leitura de personagem / time ============
 
 local teamKeys = { "Team", "team", "TeamName", "TeamId", "TeamID", "Side", "Faction" }
 local deadKeys = { "Dead", "IsDead", "Died", "Eliminated" }
@@ -147,31 +154,6 @@ local function readAttr(inst: Instance?, key: string): any
         return v
     end
     return nil
-end
-
-local function makeBox()
-    local box = Instance.new("Frame")
-    box.BackgroundTransparency = 1
-    box.BorderSizePixel = 0
-    box.Visible = false
-    local stroke = Instance.new("UIStroke")
-    stroke.Color = cfg.Color
-    stroke.Thickness = cfg.Thickness
-    stroke.Parent = box
-    box.Parent = gui
-    return box, stroke
-end
-
-local function removeEntry(player: Player)
-    local e = entries[player]
-    if e then
-        pcall(function()
-            e.box:Destroy()
-        end)
-        entries[player] = nil
-    end
-    friendCache[player] = nil
-    friendSince[player] = nil
 end
 
 local function getRoot(char: Model): BasePart?
@@ -219,16 +201,36 @@ local function check(player: Player, m: Instance?): string?
     return isAlive(player, m) and "alive" or "dead"
 end
 
--- testa player.Character, Workspace.Characters e Workspace; prefere o vivo
+-- testa player.Character, todos os modelos de mesmo nome em Workspace.Characters e Workspace; prefere o vivo
 local function resolve(player: Player): (Model?, string?)
+    local cands = {}
     local c1 = player.Character
-    local folder = Workspace:FindFirstChild("Characters")
-    local c2 = folder and (folder:FindFirstChild(player.Name) or folder:FindFirstChild(player.DisplayName)) or nil
+    if c1 then
+        cands[#cands + 1] = c1
+    end
+
+    local kids = M.kids
+    if not kids then
+        local folder = Workspace:FindFirstChild("Characters")
+        kids = folder and folder:GetChildren() or nil
+    end
+    if kids then
+        local n, dn = player.Name, player.DisplayName
+        for _, child in ipairs(kids) do
+            local cn = child.Name
+            if cn == n or cn == dn then
+                cands[#cands + 1] = child
+            end
+        end
+    end
+
     local c3 = Workspace:FindFirstChild(player.Name) or Workspace:FindFirstChild(player.DisplayName)
-    local cands = { c1, c2, c3 }
+    if c3 then
+        cands[#cands + 1] = c3
+    end
 
     local deadChar
-    for i = 1, 3 do
+    for i = 1, #cands do
         local m = cands[i]
         local state = check(player, m)
         if state == "alive" then
@@ -242,9 +244,10 @@ local function resolve(player: Player): (Model?, string?)
         return deadChar, "dead"
     end
 
-    local any = c1 or c2 or c3
-    if any and any:IsA("Model") then
-        return any, nil
+    for i = 1, #cands do
+        if cands[i]:IsA("Model") then
+            return cands[i], nil
+        end
     end
     return nil, nil
 end
@@ -253,6 +256,7 @@ local function isRobloxFriend(player: Player): boolean
     if not cfg.IgnoreRobloxFriends then
         return false
     end
+    local friendCache, friendSince = M.friendCache, M.friendSince
     local v = friendCache[player]
     if v == nil then
         friendCache[player] = "pending"
@@ -347,45 +351,10 @@ local function bindParts(e, char: Model)
     e.legs = legs
 end
 
-local function updateModeLabel()
-    if manualActive then
-        local side = sideOf(cfg.TeamMode)
-        modeButton.Text = "ESP: " .. cfg.TeamMode .. (side and (" [" .. side .. "]") or "")
-    elseif cfg.TeamMode ~= "AUTO" then
-        modeButton.Text = "ESP: AUTO (" .. cfg.TeamMode .. " ausente)"
-    else
-        modeButton.Text = "ESP: AUTO (inimigos)"
-    end
-end
+M.resolve, M.teamTag, M.sideOf = resolve, teamTag, sideOf
+M.isRobloxFriend, M.stripChar, M.bindParts = isRobloxFriend, stripChar, bindParts
 
-local refreshEntries
-
-local function cycleMode()
-    local options = { "AUTO" }
-    for _, t in ipairs(knownTags) do
-        table.insert(options, t)
-    end
-    local idx = 1
-    for i, o in ipairs(options) do
-        if o == cfg.TeamMode then
-            idx = i
-            break
-        end
-    end
-    cfg.TeamMode = options[(idx % #options) + 1]
-    if refreshEntries then
-        pcall(refreshEntries)
-    end
-    updateModeLabel()
-end
-
-table.insert(connections, modeButton.MouseButton1Click:Connect(cycleMode))
-table.insert(connections, UserInputService.InputBegan:Connect(function(input)
-    if input.KeyCode == cfg.CycleKey and not UserInputService:GetFocusedTextBox() then
-        cycleMode()
-    end
-end))
-table.insert(connections, Players.PlayerRemoving:Connect(removeEntry))
+-- ============ debug ============
 
 local function debugDump()
     print("[milk] ---- debug ----")
@@ -435,32 +404,145 @@ end
 
 if cfg.Debug then
     task.spawn(function()
-        while running do
+        while M.running do
             pcall(debugDump)
             task.wait(3)
         end
     end)
 end
+-- MilkAll | parte 2: esp (caixa, time, botao de time, contador)
+-- precisa da parte 1 (base) rodada antes
 
--- ============ esp: refresh lento ============
+local M = getgenv().MilkCore
+if not (M and M.gui) then
+    warn("[milk] rode a parte 1 (base) antes da parte 2 (esp)")
+    return
+end
+
+local cfg = M.cfg
+local svc = M.svc
+local Workspace = svc("Workspace")
+local Players = svc("Players")
+local RunService = svc("RunService")
+local UserInputService = svc("UserInputService")
+local LocalPlayer = Players.LocalPlayer
+
+local gui, fpsLabel, modeButton = M.gui, M.fpsLabel, M.modeButton
+local resolve, teamTag, sideOf = M.resolve, M.teamTag, M.sideOf
+local isRobloxFriend, stripChar, bindParts = M.isRobloxFriend, M.stripChar, M.bindParts
+
+pcall(function()
+    RunService:UnbindFromRenderStep("MilkEsp")
+end)
+
+local connections = {}
+local entries = {}
+local knownTags = {}
+local manualActive = false
+local enemiesFound = 0
+local cnt = { friend = 0, team = 0, dead = 0, none = 0 }
+local lastErr = nil
+
+-- ============ caixas ============
+
+local function makeBox()
+    local box = Instance.new("Frame")
+    box.BackgroundTransparency = 1
+    box.BorderSizePixel = 0
+    box.Visible = false
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = cfg.Color
+    stroke.Thickness = cfg.Thickness
+    stroke.Parent = box
+    box.Parent = gui
+    return box, stroke
+end
+
+local function removeEntry(player: Player)
+    local e = entries[player]
+    if e then
+        pcall(function()
+            e.box:Destroy()
+        end)
+        entries[player] = nil
+    end
+    M.friendCache[player] = nil
+    M.friendSince[player] = nil
+end
+
+-- ============ botao de time ============
+
+local function updateModeLabel()
+    if manualActive then
+        local side = sideOf(cfg.TeamMode)
+        modeButton.Text = "ESP: " .. cfg.TeamMode .. (side and (" [" .. side .. "]") or "")
+    elseif cfg.TeamMode ~= "AUTO" then
+        modeButton.Text = "ESP: AUTO (" .. cfg.TeamMode .. " ausente)"
+    else
+        modeButton.Text = "ESP: AUTO (inimigos)"
+    end
+end
+
+local refreshEntries
+
+local function cycleMode()
+    local options = { "AUTO" }
+    for _, t in ipairs(knownTags) do
+        table.insert(options, t)
+    end
+    local idx = 1
+    for i, o in ipairs(options) do
+        if o == cfg.TeamMode then
+            idx = i
+            break
+        end
+    end
+    cfg.TeamMode = options[(idx % #options) + 1]
+    if refreshEntries then
+        pcall(refreshEntries)
+    end
+    updateModeLabel()
+end
+
+table.insert(connections, modeButton.MouseButton1Click:Connect(cycleMode))
+table.insert(connections, UserInputService.InputBegan:Connect(function(input)
+    if input.KeyCode == cfg.CycleKey and not UserInputService:GetFocusedTextBox() then
+        cycleMode()
+    end
+end))
+table.insert(connections, Players.PlayerRemoving:Connect(removeEntry))
+
+-- ============ refresh lento (a cada RefreshRate) ============
 
 refreshEntries = function()
     local now = os.clock()
     local players = Players:GetPlayers()
+
+    local folder = Workspace:FindFirstChild("Characters")
+    M.kids = folder and folder:GetChildren() or nil
+
     local chars, states, tags = {}, {}, {}
     local distinct, list = {}, {}
 
     for _, player in ipairs(players) do
-        local char, state = resolve(player)
+        local okR, char, state = pcall(resolve, player)
+        if not okR then
+            char, state = nil, nil
+        end
         chars[player] = char
         states[player] = state
-        local tag = teamTag(player, char)
+
+        local okT, tag = pcall(teamTag, player, char)
+        if not okT then
+            tag = nil
+        end
         tags[player] = tag
         if tag and not distinct[tag] then
             distinct[tag] = true
             table.insert(list, tag)
         end
     end
+    M.kids = nil
     table.sort(list)
     knownTags = list
 
@@ -469,99 +551,106 @@ refreshEntries = function()
     manualActive = manual
     local teamsUseful = #list >= 2
     local myTag = tags[LocalPlayer]
-    local found, hidden = 0, 0
-    local nFriend, nTeam, nDead, nNone = 0, 0, 0, 0
+
+    local c = { found = 0, friend = 0, team = 0, dead = 0, none = 0 }
+    local perr = nil
 
     for _, player in ipairs(players) do
         if player ~= LocalPlayer then
-            local e = entries[player]
-            if not e then
-                local box, stroke = makeBox()
-                e = { box = box, stroke = stroke, active = false, ghost = false, legs = {}, lastGood = 0 }
-                entries[player] = e
-            end
-
-            local char, state = chars[player], states[player]
-            if char and cfg.StripAccessories then
-                stripChar(char)
-            end
-
-            local show, why = true, nil
-            if manual then
-                show = tags[player] == mode
-                why = "team"
-            elseif isRobloxFriend(player) then
-                show, why = false, "friend"
-            elseif cfg.TeamCheck and teamsUseful and myTag ~= nil and tags[player] == myTag then
-                show, why = false, "team"
-            end
-
-            if not show then
-                -- so esconde depois de HideDelay seguido: leitura de time/amigo instavel nao faz piscar
-                e.hideSince = e.hideSince or now
-                if now - e.hideSince >= cfg.HideDelay then
-                    e.active = false
-                    e.ghost = false
+            -- um jogador com problema nao derruba os outros
+            local okP, errP = pcall(function()
+                local e = entries[player]
+                if not e then
+                    local box, stroke = makeBox()
+                    e = { box = box, stroke = stroke, active = false, ghost = false, legs = {}, lastGood = 0 }
+                    entries[player] = e
                 end
-                hidden += 1
-                if why == "friend" then
-                    nFriend += 1
-                else
-                    nTeam += 1
+
+                local char, state = chars[player], states[player]
+                if char and cfg.StripAccessories then
+                    stripChar(char)
                 end
-            else
-                e.hideSince = nil
-                if state == "alive" then
-                    e.deadSince = nil
-                    bindParts(e, char)
-                    e.active = true
-                    e.ghost = false
-                    e.lastGood = now
-                elseif state == "dead" then
-                    -- so confirma morte depois de DeadDelay seguido
-                    e.deadSince = e.deadSince or now
-                    if now - e.deadSince >= cfg.DeadDelay then
+
+                local show, why = true, nil
+                if manual then
+                    show = tags[player] == mode
+                    why = "team"
+                elseif isRobloxFriend(player) then
+                    show, why = false, "friend"
+                elseif cfg.TeamCheck and teamsUseful and myTag ~= nil and tags[player] == myTag then
+                    show, why = false, "team"
+                end
+
+                if not show then
+                    -- so esconde depois de HideDelay seguido: leitura de time/amigo instavel nao faz piscar
+                    e.hideSince = e.hideSince or now
+                    if now - e.hideSince >= cfg.HideDelay then
                         e.active = false
                         e.ghost = false
-                        e.lastPos = nil
-                        nDead += 1
+                    end
+                    if why == "friend" then
+                        c.friend += 1
+                    else
+                        c.team += 1
                     end
                 else
-                    e.deadSince = nil
-                    if e.active and now - e.lastGood > cfg.Grace then
-                        -- sem partes carregadas (streaming): segura a ultima posicao
-                        if e.lastPos and now - e.lastGood <= cfg.LastKnownTime then
-                            e.ghost = true
-                        else
+                    e.hideSince = nil
+                    if state == "alive" then
+                        e.deadSince = nil
+                        bindParts(e, char)
+                        e.active = true
+                        e.ghost = false
+                        e.lastGood = now
+                    elseif state == "dead" then
+                        -- so confirma morte depois de DeadDelay seguido
+                        e.deadSince = e.deadSince or now
+                        if now - e.deadSince >= cfg.DeadDelay then
                             e.active = false
                             e.ghost = false
+                            e.lastPos = nil
+                            c.dead += 1
                         end
-                    elseif not e.active then
-                        nNone += 1
+                    else
+                        e.deadSince = nil
+                        if e.active and now - e.lastGood > cfg.Grace then
+                            -- sem partes carregadas (streaming): segura a ultima posicao
+                            if e.lastPos and now - e.lastGood <= cfg.LastKnownTime then
+                                e.ghost = true
+                            else
+                                e.active = false
+                                e.ghost = false
+                            end
+                        elseif not e.active then
+                            c.none += 1
+                        end
                     end
                 end
-            end
 
-            if e.active then
-                found += 1
-            else
-                e.box.Visible = false
+                if e.active then
+                    c.found += 1
+                else
+                    e.box.Visible = false
+                end
+            end)
+            if not okP then
+                perr = player.Name .. ": " .. tostring(errP)
             end
         end
     end
 
-    enemiesFound = found
-    hiddenCount = hidden
-    cnt.friend, cnt.team, cnt.dead, cnt.none = nFriend, nTeam, nDead, nNone
+    enemiesFound = c.found
+    cnt.friend, cnt.team, cnt.dead, cnt.none = c.friend, c.team, c.dead, c.none
+    lastErr = perr
     updateModeLabel()
 end
 
--- ============ esp: frame (so projecao) ============
+-- ============ frame (so projecao) ============
 
 local function project(e, camera: Camera)
     local center, topY, bottomY
 
     if e.ghost then
+        -- parte nao carregada (streaming): usa a ultima posicao conhecida
         local p = e.lastPos
         if not p then
             return nil
@@ -621,7 +710,7 @@ local function project(e, camera: Camera)
         height
 end
 
--- alvos para a parte 3 (aimbot): inimigo vivo, no time certo, com partes carregadas
+-- alvos para a parte 4 (aimbot): inimigo vivo, no time certo, com partes carregadas
 getgenv().MilkGetTargets = function()
     local list = {}
     for player, e in pairs(entries) do
@@ -643,12 +732,12 @@ local fps = 0
 local function onFrame(dt: number)
     local camera = Workspace.CurrentCamera
 
-refreshAcc += dt
+    refreshAcc += dt
     if refreshAcc >= cfg.RefreshRate then
         refreshAcc = 0
         local ok, err = pcall(refreshEntries)
-        if not ok and cfg.Debug then
-            warn("[milk] refresh: " .. tostring(err))
+        if not ok then
+            lastErr = tostring(err)
         end
     end
 
@@ -676,10 +765,14 @@ refreshAcc += dt
     if acc >= 0.5 then
         fps = math.floor(frames / acc + 0.5)
         frames, acc = 0, 0
-        fpsLabel.Text = string.format(
+        local text = string.format(
             "FPS %d | alvos %d | am %d tm %d mt %d sc %d",
             fps, enemiesFound, cnt.friend, cnt.team, cnt.dead, cnt.none
         )
+        if lastErr then
+            text = text .. " | ERR " .. string.sub(lastErr, 1, 70)
+        end
+        fpsLabel.Text = text
     end
 end
 
@@ -688,7 +781,7 @@ RunService:BindToRenderStep("MilkEsp", Enum.RenderPriority.Last.Value, onFrame)
 -- ============ cleanup ============
 
 getgenv().MilkEspCleanup = function()
-    running = false
+    M.running = false
     getgenv().MilkGetTargets = nil
     pcall(function()
         RunService:UnbindFromRenderStep("MilkEsp")
@@ -703,5 +796,637 @@ getgenv().MilkEspCleanup = function()
         gui:Destroy()
     end)
     table.clear(entries)
-    table.clear(friendCache)
+    table.clear(M.friendCache)
+    table.clear(M.friendSince)
+end
+-- MilkAll | parte 3: otimizador de FPS
+-- roda sozinho. config compartilhada em getgenv().MilkAll
+
+local defaults = {
+    FpsCap = 60,
+    KillHighlights = true,
+    Aggressive = true, -- true: esconde parte decorativa, some com explosao, alivia fisica
+    BatchSize = 150,
+}
+
+local cfg = getgenv().MilkAll or {}
+for k, v in pairs(defaults) do
+    if cfg[k] == nil then
+        cfg[k] = v
+    end
+end
+getgenv().MilkAll = cfg
+
+-- limpa execucoes antigas (inclusive o script unico antigo)
+if getgenv().MilkAllCleanup then
+    pcall(getgenv().MilkAllCleanup)
+    getgenv().MilkAllCleanup = nil
+end
+if getgenv().MilkOptCleanup then
+    pcall(getgenv().MilkOptCleanup)
+end
+
+local function svc(name: string)
+    local s = game:GetService(name)
+    return cloneref and cloneref(s) or s
+end
+
+local Lighting = svc("Lighting")
+local Workspace = svc("Workspace")
+local Players = svc("Players")
+local SoundService = svc("SoundService")
+
+local connections = {}
+local original = {}
+local protectedRoots = {}
+local running = true
+
+local function safe(name: string, fn)
+    local ok, err = pcall(fn)
+    if not ok then
+        warn("[milk] " .. name .. ": " .. tostring(err))
+    end
+end
+
+-- ============ protecao ============
+
+local function refreshProtected()
+    table.clear(protectedRoots)
+    for _, name in ipairs({ "Characters", "Camera", "SmokeVolumeQuery" }) do
+        local o = Workspace:FindFirstChild(name)
+        if o then
+            table.insert(protectedRoots, o)
+        end
+    end
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p.Character then
+            table.insert(protectedRoots, p.Character)
+        end
+    end
+end
+
+local function isProtected(inst: Instance): boolean
+    for i = 1, #protectedRoots do
+        local r = protectedRoots[i]
+        if inst == r or inst:IsDescendantOf(r) then
+            return true
+        end
+    end
+    return false
+end
+
+local function keepName(inst: Instance?): boolean
+    if not inst then
+        return false
+    end
+    local n = string.lower(inst.Name)
+    return string.find(n, "smoke", 1, true) ~= nil
+        or string.find(n, "bomb", 1, true) ~= nil
+        or string.find(n, "c4", 1, true) ~= nil
+        or string.find(n, "grenade", 1, true) ~= nil
+        or string.find(n, "weapon", 1, true) ~= nil
+        or string.find(n, "knife", 1, true) ~= nil
+        or string.find(n, "drop", 1, true) ~= nil
+        or string.find(n, "pickup", 1, true) ~= nil
+end
+
+-- ============ otimizador ============
+
+local destroyClasses = {
+    Decal = true,
+    Texture = true,
+    SurfaceAppearance = true,
+    ParticleEmitter = true,
+    Trail = true,
+    Beam = true,
+    Fire = true,
+    Sparkles = true,
+    Smoke = true,
+    PointLight = true,
+    SurfaceLight = true,
+    SpotLight = true,
+    EqualizerSoundEffect = true,
+    ReverbSoundEffect = true,
+    EchoSoundEffect = true,
+    DistortionSoundEffect = true,
+    ChorusSoundEffect = true,
+    FlangeSoundEffect = true,
+    PitchShiftSoundEffect = true,
+    CompressorSoundEffect = true,
+    TremoloSoundEffect = true,
+    SurfaceGui = true,
+    BillboardGui = true,
+}
+
+local SMOOTH = Enum.Material.SmoothPlastic
+local PERF = Enum.RenderFidelity.Performance
+
+local function shouldKeepEffect(inst: Instance): boolean
+    local class = inst.ClassName
+    return (class == "ParticleEmitter" or class == "Smoke")
+        and (keepName(inst) or keepName(inst.Parent))
+end
+
+local function optimizeInner(inst: Instance)
+    local class = inst.ClassName
+
+    if destroyClasses[class] then
+        if not shouldKeepEffect(inst) then
+            inst:Destroy()
+        end
+        return
+    end
+
+    if inst:IsA("BasePart") then
+        if inst.CastShadow then
+            inst.CastShadow = false
+        end
+        if inst.Material ~= SMOOTH then
+            inst.Material = SMOOTH
+        end
+        if inst.Reflectance ~= 0 then
+            inst.Reflectance = 0
+        end
+        -- parte puramente decorativa (sem colisao, sem consulta, sem toque): invisivel
+        if cfg.Aggressive
+            and inst.Transparency < 1
+            and not inst.CanCollide
+            and not inst.CanQuery
+            and not inst.CanTouch
+            and not keepName(inst)
+            and not keepName(inst.Parent)
+        then
+            inst.Transparency = 1
+        end
+        if class == "MeshPart" then
+            inst.RenderFidelity = PERF
+            if inst.TextureID ~= "" then
+                inst.TextureID = ""
+            end
+        elseif class == "UnionOperation" then
+            inst.RenderFidelity = PERF
+        end
+    elseif class == "SpecialMesh" then
+        if inst.TextureId ~= "" then
+            inst.TextureId = ""
+        end
+    elseif class == "Highlight" and cfg.KillHighlights then
+        if not keepName(inst) and not keepName(inst.Parent) then
+            inst.Enabled = false
+        end
+    elseif class == "Explosion" and cfg.Aggressive then
+        inst.Visible = false
+    end
+end
+
+safe("lighting", function()
+    original.GlobalShadows = Lighting.GlobalShadows
+    original.EnvDiffuse = Lighting.EnvironmentDiffuseScale
+    original.EnvSpecular = Lighting.EnvironmentSpecularScale
+    Lighting.GlobalShadows = false
+    Lighting.EnvironmentDiffuseScale = 0
+    Lighting.EnvironmentSpecularScale = 0
+    Lighting.FogEnd = 9e9
+    Lighting.ShadowSoftness = 0
+end)
+
+safe("technology", function()
+    Lighting.Technology = Enum.Technology.Compatibility
+end)
+if Lighting.Technology ~= Enum.Technology.Compatibility and sethiddenproperty then
+    pcall(sethiddenproperty, Lighting, "Technology", Enum.Technology.Compatibility)
+end
+
+local function killEffect(child: Instance)
+    local c = child.ClassName
+    if c == "Atmosphere" or c == "Sky" or c == "Clouds" then
+        pcall(child.Destroy, child)
+    elseif child:IsA("PostEffect") then
+        pcall(function()
+            child.Enabled = false
+        end)
+    end
+end
+
+safe("lighting children", function()
+    for _, child in ipairs(Lighting:GetChildren()) do
+        killEffect(child)
+    end
+    local camera = Workspace.CurrentCamera
+    if camera then
+        for _, child in ipairs(camera:GetChildren()) do
+            killEffect(child)
+        end
+    end
+end)
+table.insert(connections, Lighting.ChildAdded:Connect(killEffect))
+
+safe("sound", function()
+    SoundService.AmbientReverb = Enum.ReverbType.NoReverb
+end)
+
+safe("rendering", function()
+    local r = settings().Rendering
+    r.QualityLevel = Enum.QualityLevel.Level01
+    r.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level04
+end)
+
+safe("terrain", function()
+    local terrain = Workspace:FindFirstChildOfClass("Terrain")
+    if terrain then
+        terrain.Decoration = false
+        terrain.WaterWaveSize = 0
+        terrain.WaterWaveSpeed = 0
+        terrain.WaterReflectance = 0
+        terrain.WaterTransparency = 1
+    end
+end)
+
+safe("physics", function()
+    local ph = settings().Physics
+    ph.AllowSleep = true
+    pcall(function()
+        ph.PhysicsEnvironmentalThrottle = Enum.EnviromentalPhysicsThrottle.Always
+    end)
+end)
+
+safe("materials", function()
+    svc("MaterialService").Use2022Materials = false
+end)
+
+safe("quality", function()
+    UserSettings():GetService("UserGameSettings").SavedQualityLevel = Enum.SavedQualitySetting.QualityLevel1
+end)
+
+if setfpscap then
+    pcall(setfpscap, cfg.FpsCap)
+end
+
+-- protecao: atualiza a cada 5s
+task.spawn(function()
+    while running do
+        refreshProtected()
+        task.wait(5)
+    end
+end)
+
+-- passada unica, em lotes pequenos
+task.spawn(function()
+    local list = Workspace:GetDescendants()
+    local batch = cfg.BatchSize
+    for i = 1, #list do
+        if not running then
+            return
+        end
+        local inst = list[i]
+        if inst.Parent and not isProtected(inst) then
+            pcall(optimizeInner, inst)
+        end
+        if i % batch == 0 then
+            task.wait()
+        end
+    end
+end)
+
+-- novos efeitos
+table.insert(connections, Workspace.DescendantAdded:Connect(function(inst)
+    local class = inst.ClassName
+    if destroyClasses[class] then
+        task.defer(function()
+            if inst.Parent and not shouldKeepEffect(inst) and not isProtected(inst) then
+                pcall(inst.Destroy, inst)
+            end
+        end)
+    elseif class == "Explosion" and cfg.Aggressive then
+        pcall(function()
+            inst.Visible = false
+        end)
+    elseif class == "Highlight" and cfg.KillHighlights then
+        task.defer(function()
+            if inst.Parent and not keepName(inst) and not keepName(inst.Parent) then
+                pcall(function()
+                    inst.Enabled = false
+                end)
+            end
+        end)
+    end
+end))
+
+-- debris
+safe("debris", function()
+    local debris = Workspace:FindFirstChild("Debris")
+    if not debris then
+        return
+    end
+
+    task.spawn(function()
+        for i, child in ipairs(debris:GetChildren()) do
+            if not keepName(child) then
+                pcall(child.Destroy, child)
+            end
+            if i % 100 == 0 then
+                task.wait()
+            end
+        end
+    end)
+
+    table.insert(connections, debris.ChildAdded:Connect(function(child)
+        if keepName(child) then
+            return
+        end
+        task.delay(1.5, function()
+            pcall(child.Destroy, child)
+        end)
+    end))
+end)
+
+-- ============ cleanup ============
+
+getgenv().MilkOptCleanup = function()
+    running = false
+    for _, c in ipairs(connections) do
+        pcall(function()
+            c:Disconnect()
+        end)
+    end
+    table.clear(connections)
+    table.clear(protectedRoots)
+    pcall(function()
+        Lighting.GlobalShadows = original.GlobalShadows
+        Lighting.EnvironmentDiffuseScale = original.EnvDiffuse
+        Lighting.EnvironmentSpecularScale = original.EnvSpecular
+    end)
+end
+-- MilkAll | parte 4: aimbot (torso)
+-- usa a lista de alvos da parte 2 (esp): inimigo, vivo, time certo. rode as partes 1 e 2 tambem.
+-- botao AIM no canto (celular/pc). no pc: botao direito segura, RightShift liga/desliga.
+
+local defaults = {
+    AimOnStart = false, -- true: ja comeca travando
+    AimFov = 180, -- raio do circulo em pixels
+    AimShowFov = true,
+    AimSmooth = 0.25, -- 0.05 suave ... 1 instantaneo
+    AimMaxDist = 1000,
+    AimWallCheck = true, -- so mira se nao tem parede no meio
+    AimPrediction = 0, -- segundos de predicao (0 desliga)
+    AimMethod = "Camera", -- "Camera" ou "Mouse" (Mouse precisa de mousemoverel)
+    AimToggleKey = Enum.KeyCode.RightShift,
+    AimHoldRMB = true,
+}
+
+local cfg = getgenv().MilkAll or {}
+for k, v in pairs(defaults) do
+    if cfg[k] == nil then
+        cfg[k] = v
+    end
+end
+getgenv().MilkAll = cfg
+
+if getgenv().MilkAimCleanup then
+    pcall(getgenv().MilkAimCleanup)
+end
+pcall(function()
+    game:GetService("RunService"):UnbindFromRenderStep("MilkAim")
+end)
+
+local function svc(name: string)
+    local s = game:GetService(name)
+    return cloneref and cloneref(s) or s
+end
+
+local Workspace = svc("Workspace")
+local Players = svc("Players")
+local RunService = svc("RunService")
+local UserInputService = svc("UserInputService")
+
+local LocalPlayer = Players.LocalPlayer
+local connections = {}
+local toggled = cfg.AimOnStart == true
+local rmbDown = false
+local lockedPlayer = nil
+
+-- ============ gui ============
+
+local margin = cfg.FpsRightMargin or 12
+local top = cfg.FpsTop or 30
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "MilkAimGui"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.DisplayOrder = 998
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+local parents = {
+    function() return gethui and gethui() end,
+    function() return svc("CoreGui") end,
+    function() return LocalPlayer:WaitForChild("PlayerGui", 5) end,
+}
+for _, getParent in ipairs(parents) do
+    local ok, parent = pcall(getParent)
+    if ok and parent then
+        pcall(function()
+            gui.Parent = parent
+        end)
+        if gui.Parent == parent then
+            break
+        end
+    end
+end
+
+local button = Instance.new("TextButton")
+button.AnchorPoint = Vector2.new(1, 0)
+button.Position = UDim2.new(1, -margin, 0, top + 54)
+button.Size = UDim2.fromOffset(300, 22)
+button.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+button.BackgroundTransparency = 0.35
+button.BorderSizePixel = 0
+button.Font = Enum.Font.Code
+button.TextSize = 14
+button.TextColor3 = Color3.fromRGB(255, 255, 255)
+button.Text = "AIM: OFF"
+button.Parent = gui
+
+local fovFrame = Instance.new("Frame")
+fovFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+fovFrame.BackgroundTransparency = 1
+fovFrame.BorderSizePixel = 0
+fovFrame.Visible = false
+fovFrame.Size = UDim2.fromOffset(cfg.AimFov * 2, cfg.AimFov * 2)
+do
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(1, 0)
+    corner.Parent = fovFrame
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromRGB(255, 255, 255)
+    stroke.Thickness = 1
+    stroke.Transparency = 0.5
+    stroke.Parent = fovFrame
+end
+fovFrame.Parent = gui
+
+local function updateButton()
+    if toggled then
+        button.Text = "AIM: ON (torso)"
+        button.TextColor3 = Color3.fromRGB(120, 255, 120)
+    else
+        button.Text = "AIM: OFF"
+        button.TextColor3 = Color3.fromRGB(255, 255, 255)
+    end
+end
+
+local function toggle()
+    toggled = not toggled
+    lockedPlayer = nil
+    updateButton()
+end
+
+updateButton()
+
+table.insert(connections, button.MouseButton1Click:Connect(toggle))
+table.insert(connections, UserInputService.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton2 then
+        rmbDown = true
+    elseif input.KeyCode == cfg.AimToggleKey and not UserInputService:GetFocusedTextBox() then
+        toggle()
+    end
+end))
+table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton2 then
+        rmbDown = false
+    end
+end))
+
+-- ============ alvo ============
+
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+pcall(function()
+    rayParams.RespectCanCollide = true
+end)
+
+local function visible(origin: Vector3, pos: Vector3, targetChar: Instance?): boolean
+    local list = {}
+    local lc = LocalPlayer.Character
+    if lc then
+        table.insert(list, lc)
+    end
+    if targetChar then
+        table.insert(list, targetChar)
+    end
+    local camera = Workspace.CurrentCamera
+    if camera then
+        table.insert(list, camera)
+    end
+    rayParams.FilterDescendantsInstances = list
+    return Workspace:Raycast(origin, pos - origin, rayParams) == nil
+end
+
+local function aimPoint(camera: Camera): Vector2
+    if UserInputService.MouseEnabled and UserInputService.MouseBehavior ~= Enum.MouseBehavior.LockCenter then
+        return UserInputService:GetMouseLocation()
+    end
+    return camera.ViewportSize / 2
+end
+
+local function step(dt: number)
+    local camera = Workspace.CurrentCamera
+    if not camera then
+        return
+    end
+
+    local active = toggled or (cfg.AimHoldRMB and rmbDown)
+    local center = aimPoint(camera)
+
+    if cfg.AimShowFov and active then
+        fovFrame.Size = UDim2.fromOffset(cfg.AimFov * 2, cfg.AimFov * 2)
+        fovFrame.Position = UDim2.fromOffset(center.X, center.Y)
+        fovFrame.Visible = true
+    else
+        fovFrame.Visible = false
+    end
+
+    local getTargets = getgenv().MilkGetTargets
+    if not active or not getTargets then
+        lockedPlayer = nil
+        return
+    end
+
+    local ok, targets = pcall(getTargets)
+    if not ok then
+        return
+    end
+
+    local camPos = camera.CFrame.Position
+    local best, bestScore, bestPos
+
+    for _, t in ipairs(targets) do
+        local part = t.part
+        if part and part.Parent then
+            local pos = part.Position
+            if cfg.AimPrediction > 0 then
+                pos += part.AssemblyLinearVelocity * cfg.AimPrediction
+            end
+
+            if (pos - camPos).Magnitude <= cfg.AimMaxDist then
+                local sp = camera:WorldToViewportPoint(pos)
+                if sp.Z > 0 then
+                    local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+                    if d <= cfg.AimFov and (not cfg.AimWallCheck or visible(camPos, pos, t.char)) then
+                        local score = d
+                        if t.player == lockedPlayer then
+                            score -= 40 -- prefere manter o alvo atual
+                        end
+                        if not bestScore or score < bestScore then
+                            best, bestScore, bestPos = t, score, pos
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if not best then
+        lockedPlayer = nil
+        return
+    end
+    lockedPlayer = best.player
+
+    local smooth = math.clamp(cfg.AimSmooth, 0.01, 1)
+    local alpha = math.clamp(1 - (1 - smooth) ^ (dt * 60), 0, 1)
+
+    if cfg.AimMethod == "Mouse" and mousemoverel then
+        local sp = camera:WorldToViewportPoint(bestPos)
+        pcall(mousemoverel, (sp.X - center.X) * alpha, (sp.Y - center.Y) * alpha)
+    else
+        local look = CFrame.lookAt(camPos, bestPos)
+        camera.CFrame = camera.CFrame:Lerp(look, alpha)
+    end
+end
+
+local function onFrame(dt: number)
+    local ok, err = pcall(step, dt)
+    if not ok and cfg.Debug then
+        warn("[milk] aim: " .. tostring(err))
+    end
+end
+
+-- logo depois da camera do jogo, antes do esp projetar
+RunService:BindToRenderStep("MilkAim", Enum.RenderPriority.Camera.Value + 1, onFrame)
+
+-- ============ cleanup ============
+
+getgenv().MilkAimCleanup = function()
+    pcall(function()
+        RunService:UnbindFromRenderStep("MilkAim")
+    end)
+    for _, c in ipairs(connections) do
+        pcall(function()
+            c:Disconnect()
+        end)
+    end
+    table.clear(connections)
+    pcall(function()
+        gui:Destroy()
+    end)
 end
