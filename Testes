@@ -32,7 +32,10 @@ cfg.AutoJump = cfg.AutoJump ~= false
 cfg.JumpDelay = 0 -- segundos entre um pulo e outro. 0 = normal, sem espera
 cfg.Stretch = cfg.Stretch == true
 cfg.AutoFire = false -- removido da interface
-cfg.AutoShoot = cfg.AutoShoot == true -- tiro direto pelo remote do jogo, sem precisar mirar
+cfg.Loop = cfg.Loop == true -- loop de armas: doze <-> AK/MP5 por contagem de tiros
+cfg.LoopGun = cfg.LoopGun or "AK-47" -- arma do loop junto com a doze: AK-47 ou MP5
+cfg.LoopShots = cfg.LoopShots or 10 -- tiros da AK/MP5 ate voltar pra doze
+cfg.LoopShotgunShots = cfg.LoopShotgunShots or 1 -- tiros da doze ate trocar
 cfg.Legit = cfg.Legit == true
 cfg.Silent = cfg.Silent == true -- tiro vai no alvo sem a camera mexer
 cfg.HitChance = cfg.HitChance or 80 -- % de tiros que vao certos no modo silent
@@ -57,7 +60,7 @@ local HttpService = svc("HttpService")
 local SAVE_FILE = "MilkHub_PrisonLife.json"
 local SAVE_KEYS = {
     "Part", "Fov", "Smooth", "LockMul", "TeamCheck", "WallCheck", "AutoJump", "JumpDelay",
-    "Legit", "Silent", "HitChance", "RoleRules", "FpsBoost", "FpsCounter", "AutoKey", "KeyRange", "Esp", "Stretch", "StretchAmt", "StretchFix", "AutoShoot", "FireDelay", "FireHold",
+    "Legit", "Silent", "HitChance", "RoleRules", "FpsBoost", "FpsCounter", "AutoKey", "KeyRange", "Esp", "Stretch", "StretchAmt", "StretchFix", "FireDelay", "FireHold", "Loop", "LoopGun", "LoopShots", "LoopShotgunShots",
     "SpreadMul", "SprintSpeed",
 }
 local lastSaved = ""
@@ -72,6 +75,9 @@ if isfile and readfile and isfile(SAVE_FILE) then
         end
         if cfg.Part ~= "Head" and cfg.Part ~= "Torso" and cfg.Part ~= "Feet" then
             cfg.Part = "Head"
+        end
+        if cfg.LoopGun ~= "AK-47" and cfg.LoopGun ~= "MP5" then
+            cfg.LoopGun = "AK-47"
         end
     end
 end
@@ -472,6 +478,36 @@ local function textRow(page: Instance, height: number, getText)
     return row
 end
 
+-- escolha entre duas opcoes de texto
+local function pairRow(page: Instance, labelText: string, key: string, a: string, b: string)
+    local row = newRow(page)
+    rowLabel(row, labelText)
+    local btns = {}
+    for i, name in ipairs({ a, b }) do
+        local btn = mk("TextButton", {
+            Size = UDim2.fromOffset(62, 24),
+            Position = UDim2.new(1, -136 + (i - 1) * 66, 0.5, -12),
+            BackgroundColor3 = BTN,
+            Text = name,
+            TextColor3 = TEXT,
+            Font = Enum.Font.GothamMedium,
+            TextSize = 12,
+            AutoButtonColor = false,
+        }, row)
+        corner(btn, 6)
+        track(btn.Activated:Connect(function()
+            cfg[key] = name
+            refresh()
+        end))
+        btns[name] = btn
+    end
+    table.insert(updaters, function()
+        for name, btn in pairs(btns) do
+            btn.BackgroundColor3 = (name == cfg[key]) and PURPLE or BTN
+        end
+    end)
+end
+
 -- pagina: inicio
 do
     local pg = pages["Início"]
@@ -523,9 +559,8 @@ do
     end)
     toggleRow(pg, "Check de time", "TeamCheck", function() locked = nil end)
     toggleRow(pg, "Check de parede", "WallCheck", function() locked = nil end)
-    toggleRow(pg, "Pular ao grudar", "AutoJump")
+    toggleRow(pg, "Pulo automático (sempre)", "AutoJump")
     toggleRow(pg, "Regras de time (preso/policia)", "RoleRules", function() locked = nil end)
-    toggleRow(pg, "Auto Shoot (remote)", "AutoShoot")
     toggleRow(pg, "Segurar tiro (metralhadora)", "FireHold")
     segRow(pg, "Alvo")
     stepRow(pg, "FOV", function() return cfg.Fov end, function(v) cfg.Fov = v end, 1, 10, 1)
@@ -545,6 +580,14 @@ do
         cfg.SpreadMul = v
         pcall(scan, nil, true)
     end, 1, 10, 1)
+    toggleRow(pg, "Loop doze <-> arma", "Loop")
+    pairRow(pg, "Arma do loop", "LoopGun", "AK-47", "MP5")
+    stepRow(pg, "Tiros da doze", function() return cfg.LoopShotgunShots end, function(v)
+        cfg.LoopShotgunShots = v
+    end, 1, 5, 1)
+    stepRow(pg, "Tiros da AK/MP5", function() return cfg.LoopShots end, function(v)
+        cfg.LoopShots = v
+    end, 1, 30, 1)
     textRow(pg, 56, function()
         return "Status: " .. cfg.Status .. "\nx1 = espalhamento normal."
     end)
@@ -1289,147 +1332,6 @@ local function doFire()
     end
 end
 
--- ================= auto shoot (remote do jogo) =================
--- atira direto pelo ShootEvent no alvo travado. precisa da Mira ligada.
-do
-    local shootRemote: RemoteEvent? = nil
-    local tracers = nil
-    task.spawn(function()
-        pcall(function()
-            local gr = RS:WaitForChild("GunRemotes", 10)
-            shootRemote = gr and gr:WaitForChild("ShootEvent", 10)
-        end)
-        pcall(function()
-            local sm = RS:WaitForChild("SharedModules", 10)
-            local tm = sm and sm:WaitForChild("GunTracers", 10)
-            if tm then tracers = require(tm) end
-        end)
-    end)
-
-    local SHOOT_GUNS = {
-        ["AK-47"] = true, ["Remington 870"] = true, ["M9"] = true, ["M700"] = true,
-        ["M4A1"] = true, ["FAL"] = true, ["MP5"] = true, ["Revolver"] = true, ["Taser"] = true,
-    }
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    pcall(function() params.CollisionGroup = "ClientBullet" end)
-
-    local lastShot: { [string]: number } = {}
-
-    local function ammoLabel(): TextLabel?
-        local ok, lbl = pcall(function()
-            return lp.PlayerGui.Home.hud.BottomRightFrame.GunFrame.BulletsLabel
-        end)
-        return ok and lbl or nil
-    end
-
-    local function setAmmoText(weapon: Tool, ammo: number)
-        local lbl = ammoLabel()
-        if not lbl then return end
-        if weapon:GetAttribute("Behavior") == "Sniper" then
-            lbl.Text = ammo .. " | " .. (weapon:GetAttribute("StoredAmmo") or 0)
-        else
-            lbl.Text = ammo .. "/" .. (weapon:GetAttribute("MaxAmmo") or ammo)
-        end
-    end
-
-    local function castPellet(weapon: Tool, origin: Vector3, aim: Vector3, spread: number)
-        local roll = math.random()
-        local behavior = weapon:GetAttribute("Behavior")
-        if behavior == "Sniper" or behavior == "Shotgun" then roll = math.sqrt(roll) end
-        local range = weapon:GetAttribute("Range") or 1000
-        local look = CFrame.new(origin, aim)
-        local dir = (look * CFrame.Angles(0, 0, math.rad(360 - 720 * math.random()))
-            * CFrame.Angles(0, roll * spread, 0)).LookVector * range
-        local res = workspace:Raycast(origin, dir, params)
-        return res and res.Instance or nil, res and res.Position or (origin + dir)
-    end
-
-    local function shoot(weapon: Tool, target: BasePart)
-        local remote = shootRemote
-        if not remote then return end
-        if (weapon:GetAttribute("Local_ReloadSession") or 0) ~= 0 then return end
-        local ammo = weapon:GetAttribute("Local_CurrentAmmo") or 0
-        if ammo <= 0 then return end
-        local char = lp.Character
-        local head = char and char:FindFirstChild("Head")
-        if not head then return end
-
-        local origin = head.Position
-        params.FilterDescendantsInstances = { char }
-
-        -- ponto de mira com espalhamento pequeno dentro do tamanho da parte
-        local sz = target.Size
-        local aim = aimPos(target) + Vector3.new(
-            (math.random() - 0.5) * (sz.X + 2) * 0.2,
-            (math.random() - 0.5) * (sz.Y + 2) * 0.2,
-            (math.random() - 0.5) * (sz.Z + 2) * 0.2
-        )
-
-        local behavior = weapon:GetAttribute("Behavior")
-        local count = weapon:GetAttribute("ProjectileCount") or 1
-        local spread = weapon:GetAttribute("SpreadRadius") or 0
-        local muzzle = weapon:FindFirstChild("Muzzle")
-        local muzzlePos = muzzle and (muzzle :: BasePart).Position or origin
-
-        local bullets = {}
-        for _ = 1, count do
-            local inst, pos = castPellet(weapon, origin, aim, spread)
-            table.insert(bullets, { origin, pos, inst })
-            if tracers then
-                pcall(function()
-                    if behavior == "Sniper" then tracers.createSniper(muzzlePos, pos)
-                    elseif behavior == "Taser" then tracers.createTaser(muzzlePos, pos)
-                    else tracers.createBullet(muzzlePos, pos) end
-                end)
-            end
-        end
-
-        pcall(function() remote:FireServer(bullets) end)
-        weapon:SetAttribute("Local_CurrentAmmo", ammo - 1)
-        setAmmoText(weapon, ammo - 1)
-
-        pcall(function()
-            local handle = weapon:FindFirstChild("Handle")
-            if not handle then return end
-            local snd = handle:FindFirstChild("ShootSound")
-            if snd then
-                local c = snd:Clone()
-                c.Parent = workspace.CurrentCamera
-                c.Playing = true
-                task.delay(5, function() pcall(function() c:Destroy() end) end)
-            end
-            local flare = handle:FindFirstChild("Flare")
-            if flare then
-                flare.Enabled = true
-                task.delay(0.05, function() pcall(function() flare.Enabled = false end) end)
-            end
-        end)
-    end
-
-    track(RunService.Heartbeat:Connect(function()
-        if not alive or not cfg.Active or not cfg.AutoShoot or not shootRemote then return end
-        local target = locked
-        if not target or not target.Parent then return end
-        -- modo legit: respeita o tempo de reacao
-        if cfg.Legit and os.clock() < reactUntil then return end
-
-        local char = lp.Character
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if not hum or hum.Health <= 0 then return end
-        local weapon = char:FindFirstChildOfClass("Tool")
-        if not weapon or not SHOOT_GUNS[weapon.Name] then return end
-
-        local rate = weapon:GetAttribute("FireRate") or 0.1
-        if not weapon:GetAttribute("AutoFire") then rate *= 1.5 end
-        if weapon.Name == "Remington 870" then rate = 0.45 end
-        local now = os.clock()
-        if now - (lastShot[weapon.Name] or 0) < rate then return end
-        lastShot[weapon.Name] = now
-        shoot(weapon, target)
-    end))
-end
-
 -- ================= mira do tiro (mouse falso) =================
 -- enquanto ha alvo travado, o jogo "ve" o mouse em cima do alvo.
 -- sem isso, o tiro por Tool:Activate sai pro teto (mouse nunca mexeu)
@@ -1532,22 +1434,88 @@ RunService:BindToRenderStep(STEP_NAME, Enum.RenderPriority.Camera.Value + 1, fun
             return
         end
     end
-    if target and cfg.AutoJump and os.clock() - lastJump >= cfg.JumpDelay then -- pula sem parar enquanto travado
-        local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
-        if hum and hum.FloorMaterial ~= Enum.Material.Air then
-            hum.Jump = true
-            lastJump = os.clock()
-        end
-    end
     locked = target
     spoofPart = target
     if target then
         if not cfg.Silent then aimAt(cam, target) end
-        if cfg.AutoFire and not cfg.AutoShoot then doFire() else stopFire() end
+        if cfg.AutoFire then doFire() else stopFire() end
     else
         stopFire()
     end
 end)
+
+-- ================= pulo automatico =================
+-- independe da mira: ligado = pula sempre que toca o chao
+track(RunService.Heartbeat:Connect(function()
+    if not alive or not cfg.AutoJump then return end
+    if os.clock() - lastJump < cfg.JumpDelay then return end
+    local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+    if hum and hum.Health > 0 and not hum.Sit
+        and hum.FloorMaterial ~= Enum.Material.Air then
+        hum.Jump = true
+        lastJump = os.clock()
+    end
+end))
+
+-- ================= loop de armas =================
+-- conta os tiros pela queda da municao. doze atira N, troca pra AK/MP5,
+-- AK/MP5 atira M, troca de volta pra doze. so age com uma dessas duas na mao
+do
+    local SHOTGUN = "Remington 870"
+    local curTool: Tool? = nil
+    local lastAmmo: number? = nil
+    local shots = 0
+    local lockUntil = 0
+
+    local function reset()
+        curTool, lastAmmo, shots = nil, nil, 0
+    end
+
+    local function findTool(name: string): Tool?
+        local char = lp.Character
+        local bp = lp:FindFirstChildOfClass("Backpack")
+        local t = (char and char:FindFirstChild(name)) or (bp and bp:FindFirstChild(name))
+        if t and t:IsA("Tool") then return t end
+        return nil
+    end
+
+    track(RunService.Heartbeat:Connect(function()
+        if not alive or not cfg.Loop then
+            if curTool then reset() end
+            return
+        end
+        if os.clock() < lockUntil then return end
+
+        local char = lp.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if not hum or hum.Health <= 0 then reset() return end
+        local tool = char:FindFirstChildOfClass("Tool")
+        if not tool then reset() return end
+
+        local isShotgun = tool.Name == SHOTGUN
+        if not isShotgun and tool.Name ~= cfg.LoopGun then reset() return end
+
+        local ammo = tool:GetAttribute("Local_CurrentAmmo")
+        if type(ammo) ~= "number" then return end
+        if tool ~= curTool or lastAmmo == nil then
+            curTool, lastAmmo, shots = tool, ammo, 0
+            return
+        end
+
+        if ammo < lastAmmo then shots += lastAmmo - ammo end
+        lastAmmo = ammo
+
+        local need = isShotgun and cfg.LoopShotgunShots or cfg.LoopShots
+        if shots >= need then
+            local nextTool = findTool(isShotgun and cfg.LoopGun or SHOTGUN)
+            reset()
+            if nextTool then
+                lockUntil = os.clock() + 0.15
+                pcall(function() hum:EquipTool(nextTool) end)
+            end
+        end
+    end))
+end
 
 -- ================= tela esticada =================
 local stretchApplied = false
