@@ -1454,10 +1454,14 @@ RunService:BindToRenderStep(JUMP_STEP, Enum.RenderPriority.Character.Value + 1, 
     if not alive or not cfg.AutoJump then return end
     if os.clock() - lastJump < cfg.JumpDelay then return end
     local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
-    if hum and hum.Health > 0 and not hum.Sit
-        and hum.FloorMaterial ~= Enum.Material.Air then
+    if not hum or hum.Health <= 0 or hum.Sit then return end
+    if hum.FloorMaterial == Enum.Material.Air then return end
+    -- so pula uma vez por pouso: com o personagem correndo ou recem pousado
+    local st = hum:GetState()
+    if st == Enum.HumanoidStateType.Running
+        or st == Enum.HumanoidStateType.RunningNoPhysics
+        or st == Enum.HumanoidStateType.Landed then
         hum.Jump = true
-        pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end)
         lastJump = os.clock()
     end
 end)
