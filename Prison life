@@ -31,6 +31,7 @@ cfg.TeamCheck = cfg.TeamCheck ~= false
 cfg.WallCheck = cfg.WallCheck == true -- desligado = gruda atras da parede
 cfg.AutoJump = cfg.AutoJump ~= false
 cfg.JumpDelay = 0 -- segundos entre um pulo e outro. 0 = normal, sem espera
+cfg.JumpPct = cfg.JumpPct or 50 -- altura do pulo automatico em % do pulo normal
 cfg.Stretch = cfg.Stretch == true
 cfg.AutoFire = false -- removido da interface
 cfg.Loop = cfg.Loop == true -- loop de armas: doze <-> AK/MP5 por contagem de tiros
@@ -60,7 +61,7 @@ cfg.Status = "procurando doze"
 local HttpService = svc("HttpService")
 local SAVE_FILE = "MilkHub_PrisonLife.json"
 local SAVE_KEYS = {
-    "Part", "Fov", "Smooth", "LockMul", "TeamCheck", "WallCheck", "AutoJump", "JumpDelay",
+    "Part", "Fov", "Smooth", "LockMul", "TeamCheck", "WallCheck", "AutoJump", "JumpDelay", "JumpPct",
     "Legit", "Silent", "HitChance", "RoleRules", "FpsBoost", "FpsCounter", "AutoKey", "KeyRange", "Esp", "Stretch", "StretchAmt", "StretchFix", "FireDelay", "FireHold", "Loop", "LoopGun", "LoopShots", "LoopShotgunShots",
     "SpreadMul", "SprintSpeed",
 }
@@ -98,6 +99,7 @@ local connections = {}
 local locked: BasePart? = nil
 local scan
 local refresh
+local jumpUndo
 local espClear
 local stopFire
 local applyBoost
@@ -116,6 +118,7 @@ local function cleanup()
     pcall(function() RunService:UnbindFromRenderStep(STRETCH_PRE) end)
     pcall(function() RunService:UnbindFromRenderStep(STRETCH_POST) end)
     if stretchUndo then pcall(stretchUndo) end
+    if jumpUndo then pcall(jumpUndo) end
     local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
     if hum and hum.WalkSpeed == cfg.SprintSpeed then hum.WalkSpeed = 16 end
     if scan then pcall(scan, 1, true) end
@@ -607,6 +610,9 @@ do
     stepRow(pg, "Intervalo do pulo", function() return cfg.JumpDelay end, function(v)
         cfg.JumpDelay = v
     end, 0, 3, 0.1, function(v) return v .. "s" end)
+    stepRow(pg, "Altura do pulo", function() return cfg.JumpPct end, function(v)
+        cfg.JumpPct = v
+    end, 10, 100, 10, function(v) return v .. "%" end)
     stepRow(pg, "Intervalo do tiro", function() return cfg.FireDelay end, function(v)
         cfg.FireDelay = v
     end, 0.05, 1, 0.05, function(v) return v .. "s" end)
@@ -1450,11 +1456,48 @@ end)
 -- independe da mira: ligado = pula sempre que toca o chao.
 -- roda no render step DEPOIS do controle do jogo (prioridade Character+1),
 -- senao o script de controle zera o Jump antes da fisica ler
+-- altura: escala JumpPower/JumpHeight enquanto o pulo automatico esta ligado
+local jumpHum: Humanoid? = nil
+local jumpBase: { number | boolean } = {}
+
+local function setJumpScale(hum: Humanoid, on: boolean)
+    if on then
+        if #jumpBase == 0 then
+            jumpBase = { hum.UseJumpPower, hum.UseJumpPower and hum.JumpPower or hum.JumpHeight }
+        end
+        local k = math.clamp(cfg.JumpPct, 10, 100) / 100
+        if jumpBase[1] then
+            hum.JumpPower = (jumpBase[2] :: number) * math.sqrt(k) -- altura cresce com o quadrado
+        else
+            hum.JumpHeight = (jumpBase[2] :: number) * k
+        end
+    elseif #jumpBase > 0 then
+        if jumpBase[1] then hum.JumpPower = jumpBase[2] :: number
+        else hum.JumpHeight = jumpBase[2] :: number end
+        jumpBase = {}
+    end
+end
+
+jumpUndo = function()
+    if jumpHum then pcall(setJumpScale, jumpHum, false) end
+    jumpHum = nil
+end
+
 RunService:BindToRenderStep(JUMP_STEP, Enum.RenderPriority.Character.Value + 1, function()
-    if not alive or not cfg.AutoJump then return end
-    if os.clock() - lastJump < cfg.JumpDelay then return end
+    if not alive or not cfg.AutoJump then
+        jumpUndo()
+        return
+    end
     local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
-    if not hum or hum.Health <= 0 or hum.Sit then return end
+    if not hum then return end
+    if hum ~= jumpHum then
+        jumpBase = {} -- personagem novo: le os valores dele
+        jumpHum = hum
+    end
+    pcall(setJumpScale, hum, true)
+
+    if os.clock() - lastJump < cfg.JumpDelay then return end
+    if hum.Health <= 0 or hum.Sit then return end
     if hum.FloorMaterial == Enum.Material.Air then return end
     -- so pula uma vez por pouso: com o personagem correndo ou recem pousado
     local st = hum:GetState()
